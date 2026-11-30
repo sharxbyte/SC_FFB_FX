@@ -81,7 +81,8 @@ DEFAULTS = {
     "gunfire_enabled": False,
     "gunfire_intensity": 0.5,
     "gunfire_threshold": 0.05,     # game's gunfire channel value that counts as firing
-    "gunfire_interval_ms": 90,
+    "gunfire_edge_delta": 0.05,    # a jump at least this big = a new shot
+    "gunfire_interval_ms": 90,     # spacing of the Test button's burst only
     "gunfire_pulse_ms": 35,
     # Shield hits: a jolt pushing the stick away from the face that was hit.
     "shield_hit_enabled": False,

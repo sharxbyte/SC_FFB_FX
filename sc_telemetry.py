@@ -162,6 +162,7 @@ class TelemetryState:
     gunfire: float = 0.0               # game's own force feedback gunfire channel
     stick_shaker: float = 0.0
     last_ffb_frame: float = 0.0
+    ffb_seq: int = 0                   # increments with every force feedback section received
     damage_seq: int = 0                # increments whenever shields/health are updated
     frames: int = 0
     last_error: str | None = None
@@ -222,6 +223,7 @@ class TelemetryClient(threading.Thread):
             st.frames += 1
             if ffb is not None:
                 st.last_ffb_frame = time.monotonic()
+                st.ffb_seq += 1
                 st.gunfire = get_float(ffb, F_FFB_GUNFIRE)
                 st.stick_shaker = get_float(ffb, F_FFB_STICK_SHAKER)
             if vframe is None:
@@ -274,5 +276,6 @@ class TelemetryClient(threading.Thread):
                 "hit_light": st.hit_light if fresh else 0,
                 "damage_seq": st.damage_seq,
                 "gunfire": st.gunfire if ffb_fresh else 0.0,
+                "ffb_seq": st.ffb_seq,
                 "stick_shaker": st.stick_shaker if ffb_fresh else 0.0,
             }

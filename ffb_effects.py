@@ -486,12 +486,7 @@ class EffectEngine:
             self._reset_baselines()
             self.vehicle = snap.get("vehicle")
 
-        # Gunfire: recoil pulses pulling the stick back toward you.
-        gf = snap.get("gunfire") or 0.0
-        if c["gunfire_enabled"] and gf > c["gunfire_threshold"] and now >= self.next_fire:
-            s = c["gunfire_intensity"] * _lerp(0.4, 1.0, min(1.0, gf))
-            self._kick(180, s, c["gunfire_pulse_ms"], fade=0.7)
-            self.next_fire = now + c["gunfire_interval_ms"] / 1000
+        self._gunfire(snap, now)
 
         # Shields / hull only change when a new damage frame arrives.
         if snap.get("damage_seq") == self.seq:
@@ -499,6 +494,37 @@ class EffectEngine:
         self.seq = snap.get("damage_seq")
         self._shields(snap, now)
         self._hull(snap)
+
+    def _gunfire(self, snap, now):
+        """Recoil tracks the game's gunfire channel, evaluated once per telemetry update:
+        - every rising edge (value jumps up) is a shot -> one kick back toward you, so slow
+          cannons kick slowly and repeaters kick fast;
+        - if the value just sits high while firing (no edges for a moment), fall back to
+          one kick per update while it stays above the threshold.
+        Nothing runs on a timer: kicks stop the update after firing stops."""
+        c = self.cfg
+        seq = snap.get("ffb_seq")
+        if seq == getattr(self, "_ffb_seq", None):
+            return
+        self._ffb_seq = seq
+        v = snap.get("gunfire") or 0.0
+        prev = getattr(self, "_gf_prev", 0.0)
+        self._gf_prev = v
+        thr = c["gunfire_threshold"]
+        if v <= thr:
+            self._gf_active_since = None
+            return
+        if getattr(self, "_gf_active_since", None) is None:
+            self._gf_active_since = now
+        rising = prev <= thr or (v - prev) > c["gunfire_edge_delta"]
+        if rising:
+            self._gf_last_edge = now
+        plateau = (now - getattr(self, "_gf_last_edge", 0.0) > 0.12
+                   and now - self._gf_active_since > 0.12)
+        if c["gunfire_enabled"] and (rising or plateau):
+            s = c["gunfire_intensity"] * _lerp(0.4, 1.0, min(1.0, v))
+            self._kick(180, s, c["gunfire_pulse_ms"], fade=0.7)
+            self.last_event = f"gunfire recoil ({'shot' if rising else 'sustained'}, {v:.2f})"
 
     def _shields(self, snap, now):
         c = self.cfg
@@ -547,6 +573,9 @@ class EffectEngine:
         self.last_event = f"shield hit: {where or 'shield'} -{total:.0%}"
 
     def _hull(self, snap):
+        """One thud per telemetry update in which the hull lost health, sized to that
+        update's damage. Sustained fire becomes a chain of thuds that tracks the hits and
+        stops within one update (~60 ms) of the last one; nothing plays on a timer."""
         c = self.cfg
         h = snap.get("health")
         light = snap.get("hit_light") or 0
@@ -560,14 +589,23 @@ class EffectEngine:
                         n = min(1.0, frac / c["hull_full_scale_drop"])
                         self.last_event = f"hull hit: -{frac:.1%}"
             self.prev_health = h
-        elif light >= 3 and self.prev_hit_light < 3:   # no health field: use the HIT warning light
+        elif light >= 3 and self.prev_hit_light < 3:   # no health field: HIT warning light came on
             n = 0.8 if light >= 5 else 0.4
             self.last_event = "hull hit (warning light)"
         self.prev_hit_light = light
         if n is not None and c["hull_hit_enabled"]:
-            s = c["hull_hit_intensity"] * _lerp(0.35, 1.0, math.sqrt(n))
-            self._shake(45 if int(time.monotonic() * 10) % 2 else 135, s,
-                        _lerp(70, 25, n), _lerp(150, 550, n))
+            self._impact(n, c["hull_hit_intensity"])
+
+    def _impact(self, n: float, intensity: float):
+        """A single impact: a sharp thud whose direction alternates between hits (so a
+        stream of hits rattles the stick), plus a short rumble tail only for big hits."""
+        s = intensity * _lerp(0.35, 1.0, math.sqrt(n))
+        self._impact_flip = not getattr(self, "_impact_flip", False)
+        jitter = (time.monotonic() * 997) % 40 - 20          # vary the angle a little
+        push = (45 if self._impact_flip else 225) + jitter    # diagonal: both axes move
+        self._kick(push, s, _lerp(35, 80, n), fade=0.6)
+        if n > 0.35:
+            self._shake(push + 90, s * 0.6, _lerp(45, 25, n), _lerp(80, 220, n))
 
     # ---- GUI test buttons ----
     def test(self, name: str):
@@ -587,8 +625,11 @@ class EffectEngine:
             arrow = {0: "forward", 90: "right", 180: "back toward you", 270: "left"}[pushes[i]]
             self.last_event = f"test: hit on {faces[i]} shield -> stick pushed {arrow}"
         elif name == "hull":
-            self._shake(45, c["hull_hit_intensity"] * 0.8, 40, 400)
-            self.last_event = "test: hull hit shake"
+            # A burst of small hits, a pause, then one big hit.
+            for k, size in enumerate([0.2, 0.25, 0.2, 0.3, 0.2, 0.25]):
+                self.pending.append((now + k * 0.06, "_impact", (size, c["hull_hit_intensity"])))
+            self.pending.append((now + 0.9, "_impact", (1.0, c["hull_hit_intensity"])))
+            self.last_event = "test: hull hits (burst of small hits, then one big hit)"
 
 
 if __name__ == "__main__":

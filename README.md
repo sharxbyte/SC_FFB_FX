@@ -6,9 +6,13 @@ local telemetry stream (added in 4.10.3 and 5.0):
 | Effect | What you feel |
 |---|---|
 | **G-force scaling** | Stick strength rises with the G you're pulling, on a log curve up to your ship's G limit. |
-| **Gunfire recoil** | Short tugs back toward you while your guns fire. |
+| **Gunfire recoil** | A tug back toward you for each shot the game reports, so cannons kick slowly and repeaters rattle. Stops as soon as firing stops. |
 | **Shield hit jolt** | A push away from the shield face that was hit. Bigger drops give a harder, longer jolt. |
-| **Hull hit shake** | A shake when the hull takes damage. Bigger hits shake harder and faster. |
+| **Hull hit shake** | A thud for each hull impact, sized to the damage. Sustained fire rattles the stick, big hits add a short rumble, and it stops as soon as the hits stop. |
+
+All effects follow the telemetry update by update (about 17 per second) instead of
+playing on timers. They start on the update an impact or shot appears and end within one
+update after the last one.
 
 Each effect has an on/off toggle and an intensity slider in a small tray GUI.
 It doesn't use Joystick Gremlin, vJoy or DirectInput hooks, and it doesn't edit
@@ -98,7 +102,8 @@ Directions use "where the stick gets pushed": 0° forward, 90° right, 180° bac
   1. `python gforce_ffb.py --record fight.bin`, then take hits from known directions.
   2. `python gforce_ffb.py --analyze fight.bin` prints shields, hull and gunfire over time.
 - **Scaling:** `shield_full_scale_drop` / `hull_full_scale_drop` set how big a drop counts as a
-  full-strength effect. `gunfire_interval_ms` / `gunfire_pulse_ms` set the recoil rhythm.
+  full-strength effect. `gunfire_edge_delta` sets how big a jump in the gunfire value counts
+  as a new shot, and `gunfire_pulse_ms` sets how long each recoil tug lasts.
 - **A stick plays nothing:** check its power adapter first (the FFB2's motors need AC
   power), then try `"effects_enable_actuators": true`.
 
