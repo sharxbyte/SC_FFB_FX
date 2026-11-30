@@ -7,10 +7,10 @@ stream (added in 4.10.3 and 5.0). It runs in the background with a small tray GU
 > 4.10.3 LIVE (build 13220821).
 >
 > **5.0 status (November 2026):** the 5.0 PTU build tested (13284307) reads the telemetry
-> settings but never starts the telemetry server. The community has reported the same, so
-> the 5.0-only features below couldn't be tested live. They're built against the 5.0
-> schema the game ships with, and should work on future builds that turn telemetry on,
-> as long as nothing significant changes.
+> settings but never starts the telemetry server, and the community has reported the same.
+> The features that need 5.0 data are built against the schema that build ships with and
+> switch on automatically when a patch turns telemetry on. See
+> [Status](#status-what-this-build-does-now-and-on-future-patches).
 
 | Effect | What you feel |
 |---|---|
@@ -27,24 +27,56 @@ telemetry.
 > The G-force scaling on its own is also available as
 > [star-citizen-gforce-ffb](https://github.com/sharxbyte/star-citizen-gforce-ffb).
 
-## What each game build gives it
+## Status: what this build does, now and on future patches
 
 The program reads the telemetry **labels** from whichever `StarCitizen.exe` is running
 (the schema the game embeds), so it follows fields by name rather than by build number.
-Each feature switches on when the game actually reports what it needs, and falls back to
-a placeholder when it doesn't. You don't need an update when a build adds them. The GUI's
-**Game reports** line shows what the running build provides.
+Each feature switches on when the game actually *sends* what it needs, and uses a fallback
+when it doesn't. The GUI's **Game reports** line shows what the running build provides.
 
-| Feature | 4.10.3 (tested) | 5.0+ (when telemetry is on) |
-|---|---|---|
-| G-force scaling | G meter | G meter |
-| Gunfire | your trigger buttons | the game's gunfire channel: per-shot recoil kicks |
-| Missile mode | the missile-mode key (default middle mouse) | reported by the game |
-| Hits | the HUD's HIT warning light: one jerk when it comes on, a shake if it stays lit (constant hits) | real shield and hull values: one jerk per impact, sized to the drop, energy vs ballistic (below) |
-| Crash | the G meter jumping past the ship's own G limit (a 425 m/s crash read 1,289 G against a 22.9 G limit) | same |
-| Death / explosion | your pilot's health dropping to 0 | same |
+### What it does today (Star Citizen 4.10.3, tested)
 
-### Energy vs ballistic (5.0+, needs shield and hull values)
+4.10.3's telemetry sends the G meter, the ship's G limit, the HUD warning lights, the
+weapon list, and your pilot's health. It does **not** send shield values, hull health, a
+gunfire signal or missile mode (the 4.10.3 schema doesn't even have those labels).
+
+| Effect | How it works on 4.10.3 |
+|---|---|
+| G-force scaling | The G meter, on a log curve: 5% strength at 0 G to full at 15 G. |
+| Gunfire shake | Your **trigger buttons** (read straight from the sticks), sized by the size and number of guns in your loadout and per-trigger weapon groups. |
+| Missile kick | Your **missile-mode key** (default middle mouse) plus trigger presses in missile mode. Size from `missile_size`. |
+| Hits | The HUD's **HIT warning light**: one jerk when it comes on (assumed small-gun size), and a shake if it stays lit past 1.5 s (constant hits). |
+| Crash | The G meter going past the ship's own G limit. A 425 m/s crash read 1,289 G against a 22.9 G limit. |
+| Death / explosion | Your pilot's health dropping to 0. |
+
+### Fallbacks
+
+- **Telemetry down or not in a ship:** stick strength returns to `idle_gain` (100%), and
+  any held shake stops.
+- **A field missing from a build:** that feature uses its fallback above. Nothing breaks.
+- **The program stops unexpectedly:** held effects die on the stick within 0.6 s.
+- **Devices unplugged or replugged:** rescanned every 10 s.
+- **A label can't be read from the exe:** built-in field numbers from the 4.10.3/5.0 schema
+  are used.
+
+### On future patches that turn telemetry on, as-is
+
+The 5.0 PTU schema (build 13284307) already has every label this build looks for
+(`VehicleState.shields` / `health`, `VehicleShields.faces`, `ForceFeedbackFrame.gunfire`,
+`ActorState.operator_mode`). That build just never starts the telemetry server. When a
+patch turns it on, these switch over automatically, with no update:
+
+| Effect | Switches to |
+|---|---|
+| Hits | **Real shield and hull values:** one jerk per impact, sized to the drop, with energy vs ballistic (below). The HIT-light fallback turns off. |
+| Directional hits | Ships with **shield faces** get pushed away from the face that was hit; **bubble shields** get an alternating jerk. |
+| Gunfire | The game's **gunfire channel:** per-shot recoil kicks back toward you. The trigger shake turns off while that channel is live. |
+| Missile mode | Reported by the game; the mode key is no longer needed. |
+| G-force, crash, death | Unchanged. |
+
+This works as long as the game doesn't significantly change what those fields mean.
+
+#### Energy vs ballistic (needs shield and hull values)
 
 Ballistic rounds penetrate shields, so the hull takes damage while shields are up. Energy
 fire is absorbed and drains shields first. Per update:
@@ -56,8 +88,24 @@ fire is absorbed and drains shields first. Per update:
 | Ballistic, shields up | sharp, 1× |
 | Ballistic, shields down | 12–15% harder, more for bigger hits |
 
-Small ships with a **bubble shield** get a jerk in an alternating direction. Larger ships
-with **individual shield faces** get pushed away from the face that was hit.
+### Planned once real 5.0 output can be recorded
+
+These parts are built on assumptions that can only be checked against a build that
+actually sends the data (`--record` / `--analyze` capture it):
+
+- **Shield face order:** assumed front, back, left, right, top, bottom. Verify per ship
+  and correct `shield_face_push_deg` if needed.
+- **Hit sizing:** calibrate `shield_full_scale_drop` / `hull_full_scale_drop` and the
+  energy/ballistic thresholds against real shield and hull units, so an S2 hit, a missile
+  and a torpedo land where they should.
+- **Gunfire channel:** check whether it pulses per shot or sits flat while firing, and tune
+  `gunfire_edge_delta`. Possibly identify which guns fired from the weapon list, replacing
+  the per-trigger weapon groups.
+- **Missiles:** detect launches from telemetry instead of trigger presses, and read the
+  missile size from the loadout if the game reports it.
+- **The game's own force feedback hints** (`ForceFeedbackFrame` angular/linear resistance,
+  damping, `stick_shaker`): blend them in if they turn out to be useful.
+- **Death:** use the game's `ACTOR_DEAD` event if it's sent.
 
 ## How it works
 
@@ -180,7 +228,7 @@ The release EXE was built with [Nuitka](https://nuitka.net) 4.3 and Python 3.11:
 ```
 pip install nuitka grpcio pystray pillow
 python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-inter ^
-  --include-module=pystray._win32 --include-package=grpc ^
+  --include-module=pystray._win32 --include-package=grpc --include-module=gforce_ffb ^
   --include-module=sc_schema --include-module=ffb_effects --include-module=ffb_hid ^
   --include-module=sc_telemetry --assume-yes-for-downloads ^
   --output-filename=SC_FFB_FX.exe gui.pyw
