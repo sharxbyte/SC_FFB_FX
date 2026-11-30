@@ -146,12 +146,12 @@ almost certainly will.
 
 ## Install
 
-**Option A, the EXE:** download `SC_FFB_FX-1.0-windows-exe.zip` from the release, unzip it
+**Option A, the EXE:** download `SC_FFB_FX-1.1-windows-exe.zip` from the release, unzip it
 anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
 `ThisIsNotMalware.txt`.
 
 **Option B, Python (3.10+):**
-1. Download `SC_FFB_FX-1.0-python.zip` and unzip it.
+1. Download `SC_FFB_FX-1.1-python.zip` and unzip it.
 2. `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`).
 3. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for
    the console version.
