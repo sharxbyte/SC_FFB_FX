@@ -289,7 +289,7 @@ python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-int
 
 ## Credits
 
-- **Ravaxx** ([@Ravaxx](https://github.com/Ravaxx)) shared results from his own telemetry API
+- **Ravaxx** ([@SC-Ravaxx](https://github.com/SC-Ravaxx)) shared results from his own telemetry API
   queries that confirmed the `ForceFeedbackFrame` layout (per-axis angular/linear
   resistance and damping, gunfire, stick shaker) used for the stick shaker and the game's
   force feedback request.
