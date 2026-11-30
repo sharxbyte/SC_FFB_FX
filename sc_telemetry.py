@@ -34,7 +34,71 @@ F_INSTR_SPEED, F_INSTR_GMETER = 1, 4
 F_GAUGE_CURRENT, F_GAUGE_MAX = 1, 2
 F_SHIELDS_LEVEL, F_SHIELDS_FACES = 1, 2
 F_ANN_SHLD, F_ANN_HIT = 4, 9          # AnnunciatorState enum: 1 nominal .. 6 major on
+F_RESP_ACTOR, F_AFRAME_STATE, F_ASTATE_OPERATOR_MODE = 6, 2, 5
+F_AFRAME_VITALS, F_VITALS_HEALTH = 1, 1   # ActorVitals.health is a Gauge (current, max)
+OPERATOR_MODE_MISSILE = 5             # ActorOperatorMode; not sent by 4.10.x
 F_FFB_GUNFIRE, F_FFB_STICK_SHAKER = 4, 5
+F_RESP_WEAPONS = 4
+F_WFRAME_WEAPON = 4                   # repeated WeaponState
+F_WEAPON_NAME, F_WEAPON_POWERED, F_WEAPON_READY, F_WEAPON_IN_PRESET = 1, 2, 3, 4
+
+# The numbers above are only fallbacks. On connect, apply_schema() replaces each one with
+# the number the running game's own schema gives that label (read from StarCitizen.exe by
+# sc_schema), so renumbered or moved fields are followed by name. A label this build
+# doesn't have becomes None, which every reader below treats as "not reported".
+LABELS = {
+    "F_RESP_HEADER": ("TelemetryStreamResponse", "header"),
+    "F_RESP_VEHICLE": ("TelemetryStreamResponse", "vehicle"),
+    "F_RESP_FFB": ("TelemetryStreamResponse", "force_feedback"),
+    "F_RESP_WEAPONS": ("TelemetryStreamResponse", "weapons"),
+    "F_RESP_ACTOR": ("TelemetryStreamResponse", "actor"),
+    "F_VFRAME_STATE": ("VehicleFrame", "state"),
+    "F_VSTATE_NAME": ("VehicleState", "name"),
+    "F_VSTATE_CLASS": ("VehicleState", "class_name"),
+    "F_VSTATE_FLIGHT": ("VehicleState", "flight"),
+    "F_VSTATE_ANNUNCIATORS": ("VehicleState", "annunciators"),
+    "F_VSTATE_SHIELDS": ("VehicleState", "shields"),
+    "F_VSTATE_HEALTH": ("VehicleState", "health"),
+    "F_FLIGHT_INSTRUMENTS": ("VehicleFlight", "instruments"),
+    "F_INSTR_SPEED": ("VehicleFlightInstruments", "speed"),
+    "F_INSTR_GMETER": ("VehicleFlightInstruments", "g_meter"),
+    "F_GAUGE_CURRENT": ("Gauge", "current"),
+    "F_GAUGE_MAX": ("Gauge", "max"),
+    "F_SHIELDS_LEVEL": ("VehicleShields", "level"),
+    "F_SHIELDS_FACES": ("VehicleShields", "faces"),
+    "F_ANN_SHLD": ("VehicleAnnunciator", "shld"),
+    "F_ANN_HIT": ("VehicleAnnunciator", "hit"),
+    "F_AFRAME_STATE": ("ActorFrame", "state"),
+    "F_AFRAME_VITALS": ("ActorFrame", "vitals"),
+    "F_ASTATE_OPERATOR_MODE": ("ActorState", "operator_mode"),
+    "F_VITALS_HEALTH": ("ActorVitals", "health"),
+    "F_FFB_GUNFIRE": ("ForceFeedbackFrame", "gunfire"),
+    "F_FFB_STICK_SHAKER": ("ForceFeedbackFrame", "stick_shaker"),
+    "F_WFRAME_WEAPON": ("WeaponsFrame", "weapons"),
+    "F_WEAPON_NAME": ("WeaponState", "name"),
+    "F_WEAPON_POWERED": ("WeaponState", "is_powered"),
+    "F_WEAPON_READY": ("WeaponState", "ready_to_fire"),
+    "F_WEAPON_IN_PRESET": ("WeaponState", "contained_in_preset"),
+}
+ENUM_LABELS = {
+    "OPERATOR_MODE_MISSILE": ("ActorOperatorMode", "ACTOR_OPERATOR_MODE_MISSILE"),
+}
+_FALLBACKS = {k: globals()[k] for k in (*LABELS, *ENUM_LABELS)}
+
+
+def apply_schema(schema) -> dict:
+    """Point every field constant at the running build's own numbers, by label.
+    Returns {"reports": [...labels this build has...], "missing": [...]} for display."""
+    g = globals()
+    have, missing = [], []
+    for const, (msg, name) in LABELS.items():
+        num = schema.field(msg, name) if schema else _FALLBACKS[const]
+        g[const] = num
+        (have if num is not None else missing).append(f"{msg}.{name}")
+    for const, (enum, value) in ENUM_LABELS.items():
+        num = schema.enum_value(enum, value) if schema else None
+        g[const] = num if num is not None else _FALLBACKS[const]
+    return {"reports": have, "missing": missing}
 
 
 # --------------------------------------------------------------------------
@@ -163,6 +227,13 @@ class TelemetryState:
     stick_shaker: float = 0.0
     last_ffb_frame: float = 0.0
     ffb_seq: int = 0                   # increments with every force feedback section received
+    # Weapons: tuple of (name, powered, ready_to_fire, in_preset). A weapon drops out of
+    # "ready" briefly when it fires, which is how 4.10.x exposes gunfire.
+    weapons: tuple = ()
+    operator_mode: int | None = None   # None = not reported by this build
+    actor_health: float | None = None  # pilot's own health; drops to 0 when you die
+    weapons_seq: int = 0
+    last_weapons_frame: float = 0.0
     damage_seq: int = 0                # increments whenever shields/health are updated
     frames: int = 0
     last_error: str | None = None
@@ -170,13 +241,25 @@ class TelemetryState:
 
 
 class TelemetryClient(threading.Thread):
-    def __init__(self, address: str = "127.0.0.1:2942", on_raw=None):
+    def __init__(self, address: str = "127.0.0.1:2942", on_raw=None, schema_provider=None):
         super().__init__(daemon=True, name="sc-telemetry")
         self.address = address
         self.state = TelemetryState()
         self.on_raw = on_raw            # optional callback(bytes) for debugging
+        # Optional callable returning the running game's Schema; applied on every new
+        # connection so a patched/switched game build is followed by label.
+        self.schema_provider = schema_provider
+        self.schema_info: dict | None = None
         self._halt = threading.Event()
         self._call = None
+
+    def _load_schema(self):
+        if not self.schema_provider:
+            return
+        try:
+            self.schema_info = apply_schema(self.schema_provider())
+        except Exception as e:   # unreadable exe etc.: keep the fallback numbers
+            self.schema_info = {"reports": [], "missing": [], "error": str(e)}
 
     def stop(self):
         self._halt.set()
@@ -192,6 +275,7 @@ class TelemetryClient(threading.Thread):
                     self._call = rpc(b"", wait_for_ready=False)
                     for raw in self._call:
                         if not self.state.connected:
+                            self._load_schema()
                             with self.state.lock:
                                 self.state.connected = True
                                 self.state.last_error = None
@@ -218,9 +302,26 @@ class TelemetryClient(threading.Thread):
             self.on_raw(raw)
         vframe = sub(raw, F_RESP_VEHICLE)
         ffb = sub(raw, F_RESP_FFB)
+        wframe = sub(raw, F_RESP_WEAPONS)
+        aframe = sub(raw, F_RESP_ACTOR)
         st = self.state
         with st.lock:
             st.frames += 1
+            vit = sub(aframe, F_AFRAME_VITALS) if aframe is not None else None
+            hg = sub(vit, F_VITALS_HEALTH) if vit is not None else None
+            if hg is not None:
+                st.actor_health = get_float(hg, F_GAUGE_CURRENT)
+            astate = sub(aframe, F_AFRAME_STATE) if aframe is not None else None
+            if astate is not None:
+                st.operator_mode = (get_varint(astate, F_ASTATE_OPERATOR_MODE)
+                                    if has_field(astate, F_ASTATE_OPERATOR_MODE) else None)
+            if wframe is not None:
+                st.weapons = tuple(
+                    (get_str(w, F_WEAPON_NAME) or "", bool(get_varint(w, F_WEAPON_POWERED)),
+                     bool(get_varint(w, F_WEAPON_READY)), bool(get_varint(w, F_WEAPON_IN_PRESET)))
+                    for n, wt, w in fields(wframe) if n == F_WFRAME_WEAPON and wt == 2)
+                st.weapons_seq += 1
+                st.last_weapons_frame = time.monotonic()
             if ffb is not None:
                 st.last_ffb_frame = time.monotonic()
                 st.ffb_seq += 1
@@ -277,5 +378,10 @@ class TelemetryClient(threading.Thread):
                 "damage_seq": st.damage_seq,
                 "gunfire": st.gunfire if ffb_fresh else 0.0,
                 "ffb_seq": st.ffb_seq,
+                "ffb_live": ffb_fresh,
+                "weapons": st.weapons if (st.connected and now - st.last_weapons_frame < 1.0) else (),
+                "weapons_seq": st.weapons_seq,
+                "operator_mode": st.operator_mode if st.connected else None,
+                "actor_health": st.actor_health if st.connected else None,
                 "stick_shaker": st.stick_shaker if ffb_fresh else 0.0,
             }

@@ -25,7 +25,8 @@ sys.path.insert(0, str(HERE))
 import gforce_ffb as core  # noqa: E402
 
 APP_NAME = "SC FFB FX"
-CONFIG_PATH = HERE / "config.json"
+CONFIG_PATH = core.APP_DIR / "config.json"   # next to the .exe when compiled
+COMPILED = "__compiled__" in globals()
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "SCGForceFFB"
 SHOW_EVENT = "Local\\SC_GForce_FFB_Show"
@@ -37,6 +38,8 @@ GREEN, AMBER, RED, GREY = "#2e9d4f", "#d08a12", "#c63c3c", "#8a8a8a"
 # Start with Windows (per-user Run key, no admin)
 # --------------------------------------------------------------------------
 def _launch_command() -> str:
+    if COMPILED:                                   # the .exe itself
+        return f'"{Path(sys.argv[0]).resolve()}"'
     exe = Path(sys.executable)
     pyw = exe.with_name("pythonw.exe")
     return f'"{pyw if pyw.exists() else exe}" "{HERE / "gui.pyw"}"'
@@ -217,7 +220,9 @@ class App:
 
     EFFECTS = [  # (config prefix, label, has test button)
         ("gforce", "G-force scaling", False),
-        ("gunfire", "Gunfire recoil", True),
+        ("gunfire", "Gunfire shake", True),
+        ("missile", "Missile launch kick", True),
+        ("crash", "Crash / explosion", True),
         ("shield_hit", "Shield hit jolt", True),
         ("hull_hit", "Hull hit shake", True),
     ]
@@ -254,7 +259,7 @@ class App:
         ttk.Separator(fx).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8)
         r += 1
         self.fx_live = {}
-        for name in ("Shields", "Hull", "Gunfire", "Last effect"):
+        for name in ("Game reports", "Weapons", "Shields", "Hull", "Last effect"):
             ttk.Label(fx, text=name).grid(row=r, column=0, sticky="nw")
             lbl = ttk.Label(fx, text="-", wraplength=230)
             lbl.grid(row=r, column=1, columnspan=2, sticky="w", padx=(10, 0))
@@ -342,7 +347,15 @@ class App:
         hp = st["health"]
         self.fx_live["Hull"].configure(text=(f"{hp:.0%}" if hp is not None and hp <= 1.0
                                              else f"{hp:.0f}" if hp is not None else "-"))
-        self.fx_live["Gunfire"].configure(text=f"{st['gunfire']:.2f}" if st["connected"] else "-")
+        sch = st.get("schema")
+        if sch and sch.get("reports"):
+            have = set(sch["reports"])
+            feats = [("shields", "VehicleState.shields"), ("hull", "VehicleState.health"),
+                     ("gunfire", "ForceFeedbackFrame.gunfire"), ("missile mode", "ActorState.operator_mode")]
+            self.fx_live["Game reports"].configure(
+                text="  ".join(f"{n} {'✓' if lbl in have else '✗'}" for n, lbl in feats))
+        mode = "missiles" if st.get("missile_mode") else "guns"
+        self.fx_live["Weapons"].configure(text=f"{mode}{', firing' if st.get('firing') else ''}")
         n_fx, n_dev = st["effect_devices"], len(st["devices"])
         ev = st["last_event"] or "-"
         if n_dev and n_fx < n_dev:

@@ -1,153 +1,198 @@
-# SC FFB FX
+﻿# SC FFB FX
 
-Extra force feedback effects for **Star Citizen**, driven by the game's own
-local telemetry stream (added in 4.10.3 and 5.0):
+Extra force feedback for **Star Citizen**, driven by the game's own local telemetry
+stream (added in 4.10.3 and 5.0). It runs in the background with a small tray GUI.
+
+> **Tested on:** 2× Microsoft SideWinder Force Feedback 2 joysticks with Star Citizen
+> 4.10.3 LIVE (build 13220821).
+>
+> **5.0 status (November 2026):** the 5.0 PTU build tested (13284307) reads the telemetry
+> settings but never starts the telemetry server. The community has reported the same, so
+> the 5.0-only features below couldn't be tested live. They're built against the 5.0
+> schema the game ships with, and should work on future builds that turn telemetry on,
+> as long as nothing significant changes.
 
 | Effect | What you feel |
 |---|---|
-| **G-force scaling** | Stick strength rises with the G you're pulling, on a log curve up to your ship's G limit. |
-| **Gunfire recoil** | A tug back toward you for each shot the game reports, so cannons kick slowly and repeaters rattle. Stops as soon as firing stops. |
-| **Shield hit jolt** | A push away from the shield face that was hit. Bigger drops give a harder, longer jolt. |
-| **Hull hit shake** | A thud for each hull impact, sized to the damage. Sustained fire rattles the stick, big hits add a short rumble, and it stops as soon as the hits stop. |
+| **G-force scaling** | Almost no resistance at 0 G, rising on a log curve to full resistance at 15 G and above. |
+| **Gunfire shake** | Forward/back shake while you hold the trigger, stronger for bigger guns and slightly stronger for more guns. Stops on release. |
+| **Missile launch kick** | One kick per launch that tapers off over about a second, stronger for bigger missiles. |
+| **Hits** | One jerk per hit. A shake while you're taking constant hits. |
+| **Crash / explosion** | A short, strong shake on impact or death, scaled by how hard you hit. |
 
-All effects follow the telemetry update by update (about 17 per second) instead of
-playing on timers. They start on the update an impact or shot appears and end within one
-update after the last one.
+Every effect has an on/off toggle and an intensity slider. It doesn't use Joystick
+Gremlin, vJoy or DirectInput hooks, and it doesn't edit game files beyond enabling
+telemetry.
 
-Each effect has an on/off toggle and an intensity slider in a small tray GUI.
-It doesn't use Joystick Gremlin, vJoy or DirectInput hooks, and it doesn't edit
-game files beyond enabling telemetry.
+> The G-force scaling on its own is also available as
+> [star-citizen-gforce-ffb](https://github.com/sharxbyte/star-citizen-gforce-ffb).
 
-> Builds on [star-citizen-gforce-ffb](https://github.com/sharxbyte/star-citizen-gforce-ffb),
-> which only does the G-force scaling.
+## What each game build gives it
+
+The program reads the telemetry **labels** from whichever `StarCitizen.exe` is running
+(the schema the game embeds), so it follows fields by name rather than by build number.
+Each feature switches on when the game actually reports what it needs, and falls back to
+a placeholder when it doesn't. You don't need an update when a build adds them. The GUI's
+**Game reports** line shows what the running build provides.
+
+| Feature | 4.10.3 (tested) | 5.0+ (when telemetry is on) |
+|---|---|---|
+| G-force scaling | G meter | G meter |
+| Gunfire | your trigger buttons | the game's gunfire channel: per-shot recoil kicks |
+| Missile mode | the missile-mode key (default middle mouse) | reported by the game |
+| Hits | the HUD's HIT warning light: one jerk when it comes on, a shake if it stays lit (constant hits) | real shield and hull values: one jerk per impact, sized to the drop, energy vs ballistic (below) |
+| Crash | the G meter jumping past the ship's own G limit (a 425 m/s crash read 1,289 G against a 22.9 G limit) | same |
+| Death / explosion | your pilot's health dropping to 0 | same |
+
+### Energy vs ballistic (5.0+, needs shield and hull values)
+
+Ballistic rounds penetrate shields, so the hull takes damage while shields are up. Energy
+fire is absorbed and drains shields first. Per update:
+
+| Damage | Feel (relative to a ballistic hit with shields up) |
+|---|---|
+| Energy, shields up | ~⅓ strength, soft onset |
+| Energy, shields down | slightly harder (1.1×) |
+| Ballistic, shields up | sharp, 1× |
+| Ballistic, shields down | 12–15% harder, more for bigger hits |
+
+Small ships with a **bubble shield** get a jerk in an alternating direction. Larger ships
+with **individual shield faces** get pushed away from the face that was hit.
 
 ## How it works
 
 - **G-force scaling** writes the HID PID *Device Gain* report, the firmware's master
-  volume, so Star Citizen's own effects get stronger or weaker.
-- **Recoil, jolts and shakes** are *extra* effects. The tool creates short constant-force
-  and sine effects on the device through raw HID PID reports, next to the game's effects.
-  It only does this on devices that manage their own effect slots, which most do,
-  including the SideWinder FFB2. Each effect is freed as soon as it finishes, so it never
-  holds slots the game needs.
-- Everything (report IDs, fields, value ranges) is read from each device's own HID
-  descriptor, so it isn't tied to one stick.
+  volume over everything the game plays.
+- **Shakes, kicks and jerks** are extra effects the program creates on the device through
+  raw HID PID reports, next to the game's own effects. Held effects (like the firing shake)
+  last only 0.6 s on the device and are refreshed while needed, so nothing keeps vibrating
+  if the program stops. While an effect plays, the device gain is raised to at least the
+  effect's strength so it stays noticeable at low G.
+- **Triggers** are read directly from the sticks' HID input (button 1 by default), which
+  doesn't interfere with the game.
+- Report IDs, field ranges and telemetry field numbers are all read from the hardware's own
+  descriptor and the game's own schema, so nothing is tied to one stick or one patch.
 
 ## Supported hardware
 
-It works with any FFB device that uses Windows' built-in **HID PID** driver. If
-**Game Controllers → Properties** shows force feedback without a vendor driver, it should work.
+Any force feedback device that uses Windows' built-in **HID PID** driver should work.
+If **Game Controllers → Properties** shows force feedback without a vendor driver, it
+almost certainly will.
 
 | Device | Status |
 |---|---|
-| Microsoft SideWinder Force Feedback 2 | tested |
+| Microsoft SideWinder Force Feedback 2 (×2) | **tested** |
 | VPforce Rhino, Moza, Simucube, other HID PID devices | expected, untested |
 | Devices using proprietary vendor FFB drivers | not supported |
 
-`python gforce_ffb.py --list` shows what it detects. Virtual devices such as vJoy are skipped.
+## Install
 
-## Requirements
+**Option A, the EXE:** download `SC_FFB_FX-1.0-windows-exe.zip` from the release, unzip it
+anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
+`ThisIsNotMalware.txt`.
 
-- Windows 10/11, Python 3.10+
-- Star Citizen 4.10.3 LIVE or 5.0+
-- `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`)
+**Option B, Python (3.10+):**
+1. Download `SC_FFB_FX-1.0-python.zip` and unzip it.
+2. `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`).
+3. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for
+   the console version.
 
-## Quick start
+**First run:** the program turns on Star Citizen's telemetry for you.
+- **4.10.x:** it sets the user environment variable `GRPC_CLIENT_SERVER_ENABLED=true`
+  (permanent, no admin needed).
+- **5.0+:** it adds `server.game.telemetry.enabled=1` and
+  `server.game.telemetry.trigger.actions.enabled=1` to `user.cfg` in each channel whose
+  game build supports them.
 
-1. `pip install -r requirements.txt`
-2. Run `run_gforce_ffb.bat` or double-click `gui.pyw`.
-   **On the first run** it turns on Star Citizen's telemetry for you:
-   - **4.10.x:** sets the user environment variable `GRPC_CLIENT_SERVER_ENABLED=true`
-     (permanent, no admin needed).
-   - **5.0+:** adds `server.game.telemetry.enabled=1` to `user.cfg` in each channel folder
-     whose game build supports it.
-3. **Fully** quit Star Citizen *and* the RSI Launcher (tray icon → **Quit**), then start
-   them again. You only need to do this once.
-4. Turn on the effects you want, set the intensities, and use the **Test** buttons to feel
-   each one.
+Then **fully** quit Star Citizen *and* the RSI Launcher (tray icon → **Quit**) and start
+them again. You only need to do this once.
 
 **Star Citizen must be able to see your FFB device**, because the G-force scaling scales
 the game's own effects. If HidHide hides the device from the game, there's nothing to scale.
 
+## Setting up your sticks
+
+- **Fire buttons:** button 1 (the trigger) on any stick fires by default. If your triggers
+  fire different weapon groups, map them in `config.json`'s `fire_groups` so the shake
+  matches the guns each trigger fires. Example: left stick fires 2 guns, right stick fires
+  all of them.
+  ```json
+  "fire_groups": [
+    {"device": "1fff20c", "buttons": [1], "weapons": 2},
+    {"device": "13029df0", "buttons": [1], "weapons": "all"}
+  ]
+  ```
+  `device` is part of the stick's device path. Run `python ffb_hid.py` to list them.
+- **Missile mode key:** `missile_mode_key` is a Windows virtual-key code. `4` is middle
+  mouse, the game's default. `0` turns it off.
+- **Missile size:** the game doesn't say which missile you fired, so set `missile_size`
+  (default 2) to suit your loadout.
+
 ## The GUI
 
-**Monitor column:**
-- **Telemetry port:** whether the game is listening on `127.0.0.1:2942`.
-- **Stream:** grey means waiting, amber means connected but not flying, green means receiving data.
-- **Ship, G-force bar** (against the ship's limit), **FFB gain**, and **detected devices**.
+- **Monitor column:** telemetry port, stream status, ship, G-force bar, FFB gain, devices.
+- **Effects column:** a toggle per effect. Turning one on shows its **intensity slider** and
+  a **Test** button. Below that: what the game reports, guns vs missiles mode, shields,
+  hull, and the last effect played.
+- **Close to tray**, **Run silently next time** and **Start with Windows** (per-user, no
+  admin).
+- **Open config / Reload config.** Hand edits to `config.json` also apply within a second.
 
-**Effects column:**
-- A toggle per effect. Turning one on shows its **intensity slider** and a **Test** button.
-- Live **shield face values, hull, gunfire**, and the **last effect** played.
+## Tuning (`config.json`)
 
-**Bottom:**
-- **Close to tray**, **Run silently next time** (start hidden in the tray) and
-  **Start with Windows** (per-user, no admin).
-- **Open config / Reload config**.
+The GUI saves toggles and intensities. Defaults were tuned in play:
 
-Launching the program a second time brings the existing window back.
-
-## Calibration
-
-Directions use "where the stick gets pushed": 0° forward, 90° right, 180° back toward you,
-270° left.
-
-- **Direction:** click **Test** next to *Shield hit jolt*. Each click simulates a hit on the
-  next face (front, right, back, left) and the bottom line tells you which way the stick
-  should move. If it goes the opposite way, change `effect_direction_offset_deg` (180 ↔ 0).
-  If only left and right are swapped, set `effect_flip_x`.
-- **Shield face order:** the game reports shields as a list of face values, and the order
-  isn't documented. The default mapping assumes front, back, left, right, top, bottom
-  (`shield_face_push_deg`). To check it for a ship:
-  1. `python gforce_ffb.py --record fight.bin`, then take hits from known directions.
-  2. `python gforce_ffb.py --analyze fight.bin` prints shields, hull and gunfire over time.
-- **Scaling:** `shield_full_scale_drop` / `hull_full_scale_drop` set how big a drop counts as a
-  full-strength effect. `gunfire_edge_delta` sets how big a jump in the gunfire value counts
-  as a new shot, and `gunfire_pulse_ms` sets how long each recoil tug lasts.
-- **A stick plays nothing:** check its power adapter first (the FFB2's motors need AC
-  power), then try `"effects_enable_actuators": true`.
+| Key | Default | Meaning |
+|---|---|---|
+| `gain_at_g_low` / `gain_at_g_high` | 0.05 / 1.0 | Stick strength at 0 G and at `g_high`. |
+| `g_high` / `curve_k` | 15 / 4 | Full strength at 15 G, log curve steepness. |
+| `gunfire_intensity` | 0.31 | Firing shake strength. 2×S5+2×S4 gives ~16% (2 guns) or ~19% (4 guns). |
+| `gunfire_size_exponent` / `gunfire_size_curve` | 1.5 / 0.6 | How much gun size matters. Gun weight = (size/8)^1.5: S1 is lightest, S8 heaviest, the S10 railgun 1.4. |
+| `gunfire_count_curve` | 0.18 | How much gun count matters (a little). |
+| `missile_intensity` / `missile_kick_ms` | 0.6 / 1000 | Missile kick strength and taper. Size scales it: S1 16% … S9 torpedo 60%. |
+| `hull_hit_intensity` / `shield_hit_intensity` | 0.67 | Hits: ~18% for normal hits, up to 67% for full-scale drops (missiles, huge impacts). |
+| `hit_light_size` / `sustained_hit_s` | 0.15 / 1.5 | 4.10.x placeholder: assumed hit size, and how long the HIT light must stay on to count as constant hits. |
+| `crash_intensity` / `crash_shake_ms` | 1.0 / 700 | Crash/explosion shake. Log scale: just over the G limit ~32%, 10× the limit = full. |
+| `energy_shielded_mult` … `ballistic_unshielded_mult_max` | 0.33 / 1.1 / 1.12 / 1.15 | Energy vs ballistic multipliers. |
+| `effect_direction_offset_deg`, `effect_flip_x/y` | 180, false | Direction calibration. Use the shield **Test** button. |
+| `devices_include` / `devices_exclude` | `[]` | Device filter, as `"VID:PID"` patterns. |
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `pythonw gui.pyw` | Runs the tray GUI. |
-| `python gforce_ffb.py` | Runs the console version. Ctrl+C restores `idle_gain`. |
+| `python gforce_ffb.py` | Runs the console version. |
 | `python gforce_ffb.py --monitor` | Shows live telemetry without touching devices. |
-| `python gforce_ffb.py --list` | Lists detected force feedback devices. |
-| `python gforce_ffb.py --curve` | Prints the G-force gain curve. |
-| `python gforce_ffb.py --record F` / `--analyze F` | Records raw telemetry, or prints a timeline from a recording. |
-| `python gforce_ffb.py --dump` | Decodes raw telemetry frames, for checking new game builds. |
-| `python gforce_ffb.py --setup` | Only enables Star Citizen telemetry, then exits. |
-| `python ffb_hid.py --pulse` | Hardware test of device gain. |
-| `python ffb_effects.py --play` | Hardware test of effects: four direction kicks, then a shake. |
+| `python gforce_ffb.py --list` / `--curve` | Lists devices / prints the G curve. |
+| `python gforce_ffb.py --record F` / `--analyze F` | Records raw telemetry / prints a timeline from a recording. |
+| `python gforce_ffb.py --setup` | Only enables Star Citizen telemetry. |
+| `python sc_schema.py <StarCitizen.exe>` | Prints the telemetry labels a game build provides. |
+| `python ffb_effects.py --play` | Hardware test: four direction kicks and a shake. |
 
-## Configuration (`config.json`, created on first run)
+Recordings (`*.bin`) contain raw game telemetry, including your in-game balance and ship
+names. Don't share them publicly.
 
-The GUI saves toggles and intensities for you. Main keys:
+## Building the EXE
 
-| Key | Default | Meaning |
-|---|---|---|
-| `gforce_enabled` / `gforce_intensity` | true / 1.0 | G-force scaling, and how much of the curve's reduction to apply. |
-| `gain_at_g_low` / `gain_at_g_high` | 0.35 / 1.0 | Gain at each end of the G curve. |
-| `g_low` / `g_high` / `g_high_from_ship` | 0 / 9 / true | G range. By default each ship's own limit is used as the top. |
-| `curve_k` | 4 | Log steepness. `0` makes it linear. |
-| `gunfire_enabled` / `gunfire_intensity` | false / 0.5 | Gunfire recoil. |
-| `shield_hit_enabled` / `shield_hit_intensity` | false / 0.6 | Shield hit jolt. |
-| `hull_hit_enabled` / `hull_hit_intensity` | false / 0.6 | Hull hit shake. |
-| `effects_ignore_gforce_gain` | true | Keep effect strength independent of the G-force scaling. |
-| `effect_direction_offset_deg`, `effect_flip_x`, `effect_flip_y` | 180, false, false | Direction calibration. |
-| `devices_include` / `devices_exclude` | `[]` | Device filter, as `"VID:PID"` patterns. |
-| `idle_gain` | 1.0 | Gain used when you're not flying. |
+The release EXE was built with [Nuitka](https://nuitka.net) 4.3 and Python 3.11:
+
+```
+pip install nuitka grpcio pystray pillow
+python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-inter ^
+  --include-module=pystray._win32 --include-package=grpc ^
+  --include-module=sc_schema --include-module=ffb_effects --include-module=ffb_hid ^
+  --include-module=sc_telemetry --assume-yes-for-downloads ^
+  --output-filename=SC_FFB_FX.exe gui.pyw
+```
 
 ## Troubleshooting
 
-- **"telemetry: waiting":** the game isn't running, or the launcher wasn't fully restarted.
-  `Game.log` should contain `Local services server is running on 127.0.0.1:2942`.
-- **No shield, hull or gunfire values:** not every game build or ship sends every field.
-  Use `--record` and `--analyze` to see what's there. The hull hit shake falls back to the
-  HUD's hit warning light when there's no health value.
-- **The telemetry API is new and unofficial.** Some 5.0 PTU builds don't start it at all.
+- **"telemetry: waiting":** the game isn't running, the launcher wasn't fully restarted, or
+  the build has telemetry turned off (like 5.0 PTU 13284307). `Game.log` shows
+  `Local services server is running on 127.0.0.1:2942` when it's on.
+- **A stick plays nothing:** check the FFB2's power adapter first, then try
+  `"effects_enable_actuators": true`.
 
 ## License
 

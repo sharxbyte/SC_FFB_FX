@@ -31,6 +31,11 @@ from pathlib import Path
 
 __version__ = "1.0.0"
 
+# Where config.json / schema_cache live: next to the script, or next to the .exe when
+# compiled with Nuitka (a one-file exe runs from a temp folder that's deleted on exit).
+APP_DIR = (Path(sys.argv[0]).resolve().parent if "__compiled__" in globals()
+           else Path(__file__).resolve().parent)
+
 DEFAULTS = {
     "telemetry_address": "127.0.0.1:2942",
     # Device selection. Empty include = every HID PID force feedback device found
@@ -43,11 +48,13 @@ DEFAULTS = {
     # logarithmically in between. Swap the two gains to make high G *weaker*.
     # The game's G meter reads 0 at rest (gravity not included).
     "g_low": 0.0,
-    "g_high": 9.0,
-    # Use the ship's own G limit (the meter's "max") as g_high when the game reports it,
-    # so every ship reaches gain_at_g_high at its own limit. g_high is the fallback.
-    "g_high_from_ship": True,
-    "gain_at_g_low": 0.35,
+    # Anything at or above g_high is full strength. Ships can exceed 22 G, but combat
+    # mostly stays under 10, so 15 leaves headroom without wasting the range.
+    "g_high": 15.0,
+    # Use the ship's own G limit (the meter's "max") as g_high instead. Off by default:
+    # ships report limits like 23.6 G that you'd rarely reach.
+    "g_high_from_ship": False,
+    "gain_at_g_low": 0.05,         # almost no resistance at 0 G
     "gain_at_g_high": 1.0,
     # Log steepness: larger = more of the gain change happens at low G. 0 = linear.
     "curve_k": 4.0,
@@ -77,16 +84,44 @@ DEFAULTS = {
     # G-force scaling: intensity = how much of the curve's reduction is applied.
     "gforce_enabled": True,
     "gforce_intensity": 1.0,
-    # Gunfire: recoil pulses pulling the stick back toward you while your guns fire.
-    "gunfire_enabled": False,
-    "gunfire_intensity": 0.5,
-    "gunfire_threshold": 0.05,     # game's gunfire channel value that counts as firing
-    "gunfire_edge_delta": 0.05,    # a jump at least this big = a new shot
-    "gunfire_interval_ms": 90,     # spacing of the Test button's burst only
-    "gunfire_pulse_ms": 35,
+    # Gunfire. 4.10.x sends no gunfire telemetry, so while any of fire_buttons is held on
+    # any stick, every stick shakes forward/back. When the game's gunfire channel appears
+    # (5.0+), it switches to per-shot recoil kicks back toward you instead.
+    "gunfire_enabled": True,
+    # gunfire_intensity: see the gun size/count block below
+    "fire_buttons": [1],           # HID button numbers that fire (1 = trigger)
+    # Optional per-stick weapon groups, so the shake matches the guns each trigger fires:
+    #   [{"device": "<part of the stick's device path>", "buttons": [1], "weapons": 2},
+    #    {"device": "<other stick>", "buttons": [1], "weapons": "all"}]
+    # Empty = any fire button fires the whole loadout.
+    "fire_groups": [],
+    # Shake strength = gunfire_intensity * size_factor * count_factor.
+    # Each gun weighs (size / 8) ** gunfire_size_exponent, so S1 is the lightest and S8 the
+    # heaviest common gun: S1 0.04, S3 0.23, S4 0.35, S5 0.49, S8 1.0, S10 railgun 1.4.
+    # size_factor = (average weight of the guns firing) ** gunfire_size_curve  (size matters a lot)
+    # count_factor = (guns firing / gunfire_full_count) ** gunfire_count_curve (count a little)
+    # Tuned on 2xS5 + 2xS4: 2 guns ~17%, all 4 ~19%.
+    "gunfire_intensity": 0.31,
+    "gunfire_size_exponent": 1.5,
+    "gunfire_size_curve": 0.6,
+    "gunfire_full_count": 4,
+    "gunfire_count_curve": 0.18,
+    "gunfire_shake_period_ms": 70,  # shake speed while firing (smaller = faster)
+    "gunfire_threshold": 0.05,     # 5.0+: gunfire channel value that counts as firing
+    "gunfire_edge_delta": 0.05,    # 5.0+: a jump at least this big = a new shot
+    "gunfire_pulse_ms": 35,        # 5.0+: length of each recoil kick
+    # Missile launch: one kick back toward you per launch, tapering over missile_kick_ms.
+    # 4.10.x has no missile telemetry: missile mode is followed from missile_mode_key
+    # (Windows virtual-key code, 4 = middle mouse, the game's default; 0 = off) and each
+    # fire-button press in missile mode is a launch. 5.0+ reports the mode directly.
+    "missile_enabled": True,
+    "missile_intensity": 0.6,
+    "missile_size": 2,             # the game doesn't say which missile fired; S1-S3 typical
+    "missile_kick_ms": 1000,
+    "missile_mode_key": 4,
     # Shield hits: a jolt pushing the stick away from the face that was hit.
-    "shield_hit_enabled": False,
-    "shield_hit_intensity": 0.6,
+    "shield_hit_enabled": True,
+    "shield_hit_intensity": 0.67,  # normal hits ~18%, big drops (missiles) scale up
     "shield_min_drop": 0.003,      # ignore drops smaller than this fraction of the face
     "shield_full_scale_drop": 0.20,  # losing this fraction in one update = full-strength jolt
     # Push direction per face, for shields reporting 2/4/6 faces. Degrees the stick is
@@ -94,16 +129,48 @@ DEFAULTS = {
     # front, back, left, right, top, bottom; verify with --record if a ship feels wrong.
     "shield_face_push_deg": {"2": [180, 0], "4": [180, 0, 90, 270], "6": [180, 0, 90, 270, 0, 180]},
     # Hull hits: a shake; bigger hits shake harder and faster.
-    "hull_hit_enabled": False,
-    "hull_hit_intensity": 0.6,
+    "hull_hit_enabled": True,
+    "hull_hit_intensity": 0.67,
     "hull_min_drop": 0.001,
     "hull_full_scale_drop": 0.10,
+    # 4.10.x (no shield/hull values): one jerk each time the HUD's HIT light comes on. The
+    # light carries no hit size, so this is the assumed size as a fraction of a full-scale
+    # hit. 0.15 = a small-gun hit; full intensity is reserved for much larger drops.
+    "hit_light_size": 0.15,
+    # Energy vs ballistic (needs shield/hull values, 5.0+; switches on automatically when the
+    # game sends them, HIT-light jerks above are the placeholder until then). Ballistic
+    # rounds penetrate shields: hull drops while shields are up. Energy is absorbed: shields
+    # drop first. Multipliers relative to a ballistic hit with shields up.
+    "shield_down_frac": 0.01,              # a face/bubble at or below 1% counts as depleted
+    "energy_shielded_mult": 0.33,          # soft, ~1/3 of a ballistic hit
+    "energy_unshielded_mult": 1.1,         # slightly harder than ballistic-with-shields
+    "ballistic_unshielded_mult_min": 1.12,  # +12% for small hits ...
+    "ballistic_unshielded_mult_max": 1.15,  # ... up to +15% for big ones
+    # Constant hits: the HIT light stays lit through sustained fire (a single hit latches it
+    # ~1.0-1.4 s). Lit longer than this = constant hits: shake until it clears.
+    "sustained_hit_s": 1.5,
+    "sustained_hit_strength": 0.265,  # fraction of hull_hit_intensity (~18%)
+    "hit_shake_period_ms": 45,
+    # Crash / explosion: a short shake. 4.10.x has no telemetry for either, so: crash = the
+    # G meter going past the ship's own G limit; explosion = ship data stopping abruptly
+    # mid-flight shortly after hits. Unconfirmed until a crash is recorded.
+    "crash_enabled": True,
+    "crash_intensity": 1.0,
+    "crash_g_over_limit": 1.05,
+    "crash_shake_ms": 700,
     # Effect direction calibration (device polar convention). Use the GUI Test buttons.
     "effect_direction_offset_deg": 180,
     "effect_flip_x": False,
     "effect_flip_y": False,
     # Keep effect strength independent of the G-force gain scaling.
     "effects_ignore_gforce_gain": True,
+    # The device gain also scales our effects, so at low G (gain near 5%) they'd be almost
+    # imperceptible. While an effect plays, raise the gain to at least its intensity. The
+    # game's own centering firms up for that moment too.
+    "effects_boost_gain": True,
+    # Held effects (firing shake) live only 0.6 s on the device and are refreshed this
+    # often while needed, so nothing keeps vibrating if the program stops unexpectedly.
+    "hold_refresh_s": 0.2,
     # Send PID "Enable Actuators" when a device is found, for sticks whose motors stay
     # off until a game enables them. Safe: it never resets or stops the game's effects.
     "effects_enable_actuators": False,
@@ -147,7 +214,9 @@ def save_config(path: Path, updates: dict):
 # Star Citizen telemetry enablement
 # --------------------------------------------------------------------------
 ENV_VAR = "GRPC_CLIENT_SERVER_ENABLED"
-USER_CFG_LINES = ["server.game.telemetry.enabled=1"]
+# The second line is required for the server to start on 5.0 PTU builds since 13273298.
+USER_CFG_LINES = ["server.game.telemetry.enabled=1",
+                  "server.game.telemetry.trigger.actions.enabled=1"]
 CHANNELS = ("LIVE", "PTU", "EPTU", "HOTFIX", "TECH-PREVIEW")
 
 
@@ -194,11 +263,14 @@ def find_sc_install_dirs(configured: str = "") -> list[Path]:
     return found
 
 
-def _exe_supports_cvar(exe: Path, needle: bytes = b"server.game.telemetry.enabled") -> bool:
+def _exe_supports_cvar(exe: Path) -> bool:
+    # Some 5.0 builds don't store "server.game.telemetry.enabled" as one string, only
+    # "...telemetry.trigger.actions.enabled"; 4.10 has neither (just other telemetry.* names).
     import mmap
+    needles = (b"server.game.telemetry.enabled", b"server.game.telemetry.trigger.actions.enabled")
     try:
         with open(exe, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            return m.find(needle) != -1
+            return any(m.find(n) != -1 for n in needles)
     except (OSError, ValueError):
         return False
 
@@ -415,11 +487,30 @@ class Scaler(threading.Thread):
 
             def on_raw(raw, _rec=rec):
                 _rec.write(struct.pack("<dI", time.time(), len(raw)) + raw)
-        client = TelemetryClient(cfg["telemetry_address"], on_raw=on_raw)
+        def schema_provider():
+            # Field numbers come from the running game's own labels (see sc_schema.py).
+            import sc_schema
+            exe = sc_schema.running_game_exe(find_sc_install_dirs(cfg["sc_install_dir"]))
+            if exe is None:
+                return None
+            cache = APP_DIR / "schema_cache"
+            cache.mkdir(exist_ok=True)
+            schema = sc_schema.load_schema(exe, cache)
+            self.log(f"telemetry labels read from {exe.parent.parent.name} build")
+            return schema
+        client = TelemetryClient(cfg["telemetry_address"], on_raw=on_raw,
+                                 schema_provider=schema_provider)
         client.start()
 
         smoother = Smoother(cfg["attack_s"], cfg["release_s"], cfg["idle_gain"])
         last_sent, last_send_t = None, 0.0
+
+        def apply_gain_now(g):
+            # Effects raise the gain the instant they start, not on the next tick.
+            nonlocal last_sent, last_send_t
+            if devices.devices and devices.set_gain(g):
+                last_sent, last_send_t = round(g * 255), time.monotonic()
+        effects.apply_gain = apply_gain_now
         last_rescan = last_port = time.monotonic()
         is_open = port_open(cfg["telemetry_address"])
         prev = time.monotonic()
@@ -431,6 +522,8 @@ class Scaler(threading.Thread):
                 target = self.target_gain(snap)
                 smoother.attack, smoother.release = cfg["attack_s"], cfg["release_s"]
                 gain = smoother.step(target, dt)
+                if cfg["effects_boost_gain"]:
+                    gain = max(gain, effects.gain_floor())
 
                 cp = getattr(self, "config_path", None)
                 if cp and now - getattr(self, "_cfg_check", 0.0) >= 1.0:
@@ -487,7 +580,10 @@ class Scaler(threading.Thread):
                                "effect_devices": len(effects.players),
                                "shield_faces": snap["shield_faces"], "shield_level": snap["shield_level"],
                                "health": snap["health"], "gunfire": snap["gunfire"],
-                               "last_event": effects.last_event}
+                               "last_event": effects.last_event,
+                               "missile_mode": effects.missile_mode,
+                               "firing": bool(effects._fire_blocks),
+                               "schema": client.schema_info}
                 self._halt.wait(1.0 / max(1, cfg["update_hz"]))
         finally:
             client.stop()
@@ -545,7 +641,7 @@ def status_line(st: dict, show_devices: bool = True) -> str:
 # Command line
 # --------------------------------------------------------------------------
 def main():
-    here = Path(__file__).resolve().parent
+    here = APP_DIR
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", type=Path, default=here / "config.json")
     ap.add_argument("--monitor", action="store_true", help="read telemetry only, don't touch devices")
