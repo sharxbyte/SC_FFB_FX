@@ -24,6 +24,7 @@ import json
 import math
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -67,6 +68,9 @@ DEFAULTS = {
     # e.g. "C:/Program Files/Roberts Space Industries/StarCitizen".
     "auto_enable_telemetry": True,
     "sc_install_dir": "",
+    # GUI (gui.pyw)
+    "close_to_tray": True,         # window X hides to the tray instead of quitting
+    "start_silently": False,       # next launch starts hidden in the tray
 }
 
 LEGACY_KEYS = {"device_vid", "device_pid"}
@@ -90,6 +94,17 @@ def load_config(path: Path) -> dict:
             json.dump(DEFAULTS, f, indent=2)
         print(f"wrote default config to {path}")
     return cfg
+
+
+def save_config(path: Path, updates: dict):
+    """Merge `updates` into the config file, keeping the user's other settings."""
+    data = {}
+    if path.exists():
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    data.update(updates)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
 
 
 # --------------------------------------------------------------------------
@@ -278,15 +293,126 @@ class DeviceSet:
         self.devices = []
 
 
-def _single_instance() -> bool:
+def single_instance(name: str = "Local\\SC_GForce_FFB_Scaler") -> bool:
+    """True if we are the only instance. Keeps the mutex for the life of the process."""
     import ctypes
-    global _MUTEX  # keep the handle alive for the life of the process
-    _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\SC_GForce_FFB_Scaler")
+    global _MUTEX
+    _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, name)
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
 
 
+def port_open(address: str, timeout: float = 0.3) -> bool:
+    """Plain TCP check that something is listening on the telemetry port."""
+    import socket
+    host, _, port = address.rpartition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def short_ship_name(vehicle: str | None) -> str:
+    import re
+    return re.sub(r"_\d{6,}$", "", vehicle or "")   # drop entity id suffix
+
+
 # --------------------------------------------------------------------------
-# Main
+# Engine: telemetry -> curve -> devices, on a background thread
+# --------------------------------------------------------------------------
+class Scaler(threading.Thread):
+    """Runs the control loop. Read `status` from any thread (it's replaced atomically)."""
+
+    def __init__(self, cfg: dict, write_devices: bool = True, log=print):
+        super().__init__(daemon=True, name="gforce-scaler")
+        self.cfg = cfg
+        self.write_devices = write_devices
+        self.log = log
+        self._stop = threading.Event()
+        self.status = {"connected": False, "g": None, "gmax": None, "vehicle": None,
+                       "error": None, "gain": cfg["idle_gain"], "target": cfg["idle_gain"],
+                       "devices": [], "port_open": False}
+
+    def stop(self, timeout: float = 3.0):
+        self._stop.set()
+        if self.is_alive():
+            self.join(timeout)
+
+    def run(self):
+        from sc_telemetry import TelemetryClient
+        cfg = self.cfg
+        devices = DeviceSet(cfg)
+        if self.write_devices:
+            devices.rescan(announce=False)
+            if devices.devices:
+                self.log(f"found {len(devices.devices)} force feedback device(s)")
+            else:
+                self.log("no force feedback device found yet (will keep looking)")
+        client = TelemetryClient(cfg["telemetry_address"])
+        client.start()
+
+        smoother = Smoother(cfg["attack_s"], cfg["release_s"], cfg["idle_gain"])
+        last_sent, last_send_t = None, 0.0
+        last_rescan = last_port = time.monotonic()
+        is_open = port_open(cfg["telemetry_address"])
+        prev = time.monotonic()
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                dt, prev = now - prev, now
+                connected, g, gmax, vehicle, err = client.snapshot(cfg["stale_after_s"])
+                target = cfg["idle_gain"] if g is None else curve_gain(g, cfg, gmax)
+                smoother.attack, smoother.release = cfg["attack_s"], cfg["release_s"]
+                gain = smoother.step(target, dt)
+
+                if connected:
+                    is_open = True
+                elif now - last_port >= 2.0:
+                    last_port = now
+                    is_open = port_open(cfg["telemetry_address"])
+
+                if self.write_devices:
+                    if now - last_rescan >= cfg["rescan_s"]:
+                        last_rescan = now
+                        if devices.rescan(announce=False):
+                            last_sent = None
+                            self.log(f"devices changed: {len(devices.devices)} connected")
+                    level = round(gain * 255)
+                    if devices.devices and (last_sent is None
+                                            or abs(level - last_sent) >= cfg["min_change_steps"]
+                                            or now - last_send_t >= cfg["refresh_s"]):
+                        if not devices.set_gain(gain):
+                            errs = [f"{d.product}: {d.last_error}" for d in devices.devices if d.last_error]
+                            self.log(f"write failed ({'; '.join(errs)}), rescanning")
+                            devices.close()
+                            last_rescan = 0.0
+                        last_sent, last_send_t = level, now
+
+                self.status = {"connected": connected, "g": g, "gmax": gmax, "vehicle": vehicle,
+                               "error": err, "gain": gain, "target": target,
+                               "devices": [d.product for d in devices.devices], "port_open": is_open}
+                self._stop.wait(1.0 / max(1, cfg["update_hz"]))
+        finally:
+            client.stop()
+            devices.close(restore_gain=cfg["idle_gain"])
+
+
+def status_line(st: dict, show_devices: bool = True) -> str:
+    if not st["connected"]:
+        err = st["error"]
+        reason = "game not running / telemetry not enabled" if (err is None or "UNAVAILABLE" in err) \
+            else err
+        s = f"telemetry: waiting ({reason[:50]})"
+    elif st["g"] is None:
+        s = f"telemetry: ok, no G meter ({short_ship_name(st['vehicle']) or 'not in a ship'})"
+    else:
+        s = f"G={st['g']:+5.2f} (ship max {st['gmax'] or 0:.2f})  {short_ship_name(st['vehicle'])[:28]}"
+    ndev = f" [{len(st['devices'])} dev]" if show_devices else ""
+    return f"{s:<64} gain {st['gain']:4.0%} -> {st['target']:4.0%}{ndev}"
+
+
+# --------------------------------------------------------------------------
+# Command line
 # --------------------------------------------------------------------------
 def main():
     here = Path(__file__).resolve().parent
@@ -316,9 +442,8 @@ def main():
         if args.setup:
             return
 
-    from sc_telemetry import TelemetryClient, dump
-
     if args.dump:
+        from sc_telemetry import TelemetryClient, dump
         frames = []
         client = TelemetryClient(cfg["telemetry_address"], on_raw=frames.append)
         client.start()
@@ -334,21 +459,11 @@ def main():
             print(dump(fr))
         return
 
-    if not args.monitor and not _single_instance():
-        print("Another instance of gforce_ffb.py is already running; exiting.")
+    if not args.monitor and not single_instance():
+        print("Another instance of gforce_ffb is already running (console or GUI); exiting.")
         return
 
-    devices = DeviceSet(cfg)
-    if not args.monitor:
-        devices.rescan()
-        if not devices.devices:
-            print("No force feedback device found yet (will keep looking). If HidHide hides your\n"
-                  "devices, add this python.exe to HidHide's application whitelist:\n  "
-                  + sys.executable)
-
-    client = TelemetryClient(cfg["telemetry_address"])
-    client.start()
-
+    scaler = Scaler(cfg, write_devices=not args.monitor, log=lambda m: print("\n" + m))
     running = True
 
     def _quit(*_):
@@ -359,56 +474,15 @@ def main():
     if hasattr(signal, "SIGBREAK"):   # console window closed
         signal.signal(signal.SIGBREAK, _quit)
 
-    smoother = Smoother(cfg["attack_s"], cfg["release_s"], cfg["idle_gain"])
-    period = 1.0 / max(1, cfg["update_hz"])
-    last_sent, last_send_t, last_status = None, 0.0, 0.0
-    last_rescan = time.monotonic()
-    prev = time.monotonic()
     print(f"connecting to Star Citizen telemetry at {cfg['telemetry_address']} (Ctrl+C to quit)")
-
+    scaler.start()
     try:
-        while running:
-            now = time.monotonic()
-            dt, prev = now - prev, now
-            connected, g, gmax, vehicle, err = client.snapshot(cfg["stale_after_s"])
-            target = cfg["idle_gain"] if g is None else curve_gain(g, cfg, gmax)
-            gain = smoother.step(target, dt)
-
-            if not args.monitor:
-                if now - last_rescan >= cfg["rescan_s"]:
-                    last_rescan = now
-                    if devices.rescan():
-                        last_sent = None
-                level = round(gain * 255)
-                if devices.devices and (last_sent is None
-                                        or abs(level - last_sent) >= cfg["min_change_steps"]
-                                        or now - last_send_t >= cfg["refresh_s"]):
-                    if not devices.set_gain(gain):
-                        errs = [f"{d.product}: {d.last_error}" for d in devices.devices if d.last_error]
-                        print(f"\nwrite failed ({'; '.join(errs)}), rescanning")
-                        devices.close()
-                        last_rescan = 0.0     # rescan on next tick
-                    last_sent, last_send_t = level, now
-
-            if now - last_status >= cfg["status_interval_s"]:
-                last_status = now
-                if not connected:
-                    reason = "game not running / telemetry not enabled" if err and "UNAVAILABLE" in err \
-                        else (err or "connecting")
-                    s = f"telemetry: waiting ({reason[:50]})"
-                elif g is None:
-                    s = f"telemetry: ok, no G meter (vehicle={vehicle or '-'})"
-                else:
-                    import re
-                    ship = re.sub(r"_\d{6,}$", "", vehicle or "-")   # drop entity id suffix
-                    s = f"G={g:+5.2f} (ship max {gmax or 0:.2f})  {ship[:28]}"
-                ndev = "" if args.monitor else f" [{len(devices.devices)} dev]"
-                print(f"\r{s:<64} gain {gain:4.0%} -> {target:4.0%}{ndev}   ", end="", flush=True)
-            time.sleep(max(0.0, period - (time.monotonic() - now)))
+        while running and scaler.is_alive():
+            print("\r" + status_line(scaler.status, not args.monitor) + "   ", end="", flush=True)
+            time.sleep(cfg["status_interval_s"])
     finally:
         print("\nrestoring idle gain and exiting")
-        client.stop()
-        devices.close(restore_gain=cfg["idle_gain"])
+        scaler.stop()
 
 
 if __name__ == "__main__":

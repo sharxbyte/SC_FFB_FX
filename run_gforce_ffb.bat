@@ -1,4 +1,5 @@
 @echo off
-rem Starts the G-force FFB scaler minimized. Close its window (or Ctrl+C) to stop; gain resets to idle_gain.
+rem Starts the SC G-Force FFB tray GUI (no console window).
+rem For the console version instead, run:  python gforce_ffb.py
 cd /d "%~dp0"
-start "SC G-force FFB" /min python gforce_ffb.py %*
+start "" pythonw gui.pyw %*

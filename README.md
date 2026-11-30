@@ -36,12 +36,12 @@ Virtual devices (vJoy and similar) are skipped automatically.
 
 - Windows 10/11, Python 3.10+
 - Star Citizen 4.10.3 LIVE or 5.0+
-- `pip install -r requirements.txt` (only `grpcio`)
+- `pip install -r requirements.txt` (`grpcio`, plus `pystray` and `pillow` for the tray GUI)
 
 ## Quick start
 
 1. `pip install -r requirements.txt`
-2. Run `run_gforce_ffb.bat` (or `python gforce_ffb.py`).
+2. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for the console version.
    **On the first run** it turns on Star Citizen's telemetry for you:
    - **4.10.x:** sets the user environment variable `GRPC_CLIENT_SERVER_ENABLED=true`
      (permanent, no admin needed).
@@ -50,7 +50,22 @@ Virtual devices (vJoy and similar) are skipped automatically.
 3. **Fully** quit Star Citizen *and* the RSI Launcher. Closing the launcher window only
    sends it to the tray, so right-click the tray icon and choose **Quit**. Then start them
    again. You only need to do this once.
-4. Spawn in, get in a ship, fly. The console window shows live G and gain.
+4. Spawn in, get in a ship, fly. The window shows live G and gain.
+
+## The GUI
+
+A small window with a tray icon:
+
+- **Telemetry port**: whether anything is listening on `127.0.0.1:2942`.
+- **Stream**: grey means waiting, amber means connected but not flying, green means receiving G data.
+- **Ship, G-force bar** (against the ship's G limit), **FFB gain bar**, and **detected devices**.
+- **Close to tray**: the window's X hides it to the tray. Use the tray icon's menu → Quit to exit.
+- **Run silently next time**: the next launch starts hidden in the tray.
+- **Start with Windows**: adds or removes a per-user startup entry. No admin needed.
+- **Open config / Reload config**: edit `config.json` and apply changes without restarting.
+
+The tray icon shows the same colors, and hovering over it shows the current G and gain.
+Launching the program a second time just brings the existing window back.
 
 **Star Citizen must be able to see your FFB device**, because it generates the
 effects. If you use HidHide to hide the device from the game, there will be
@@ -60,7 +75,8 @@ nothing to scale.
 
 | Command | What it does |
 |---|---|
-| `python gforce_ffb.py` | Runs the scaler. Ctrl+C or closing the window restores `idle_gain`. |
+| `pythonw gui.pyw` | Runs the tray GUI. |
+| `python gforce_ffb.py` | Runs the console version. Ctrl+C or closing the window restores `idle_gain`. |
 | `python gforce_ffb.py --monitor` | Shows live telemetry without touching any devices. |
 | `python gforce_ffb.py --list` | Lists detected force feedback devices. |
 | `python gforce_ffb.py --curve` | Prints the gain curve. |
@@ -105,7 +121,8 @@ nothing to scale.
 - `ffb_hid.py` finds every HID interface with a PID *Device Gain* usage (page 0x0F,
   usage 0x7E) using the device's own descriptor, and writes that report through the
   Windows HID API with `ctypes`.
-- `gforce_ffb.py` contains the curve, smoothing, device management and setup.
+- `gforce_ffb.py` contains the curve, smoothing, device management, setup, and the `Scaler` engine thread shared by the CLI and GUI.
+- `gui.pyw` is the tkinter window and pystray tray icon.
 
 Telemetry schema details came from community work:
 [sc-telemetry-deck](https://github.com/Sokren/sc-telemetry-deck) and

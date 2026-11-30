@@ -1,0 +1,369 @@
+"""
+SC G-Force FFB - small tray GUI.
+
+Double-click this file (runs with pythonw, no console), or use run_gforce_ffb.bat.
+Shows telemetry port / stream status, live G-force and FFB gain, and has
+"Close to tray", "Run silently next time" and "Start with Windows" toggles.
+"""
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import io
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+import winreg
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import gforce_ffb as core  # noqa: E402
+
+APP_NAME = "SC G-Force FFB"
+CONFIG_PATH = HERE / "config.json"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "SCGForceFFB"
+SHOW_EVENT = "Local\\SC_GForce_FFB_Show"
+
+GREEN, AMBER, RED, GREY = "#2e9d4f", "#d08a12", "#c63c3c", "#8a8a8a"
+
+
+# --------------------------------------------------------------------------
+# Start with Windows (per-user Run key, no admin)
+# --------------------------------------------------------------------------
+def _launch_command() -> str:
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe")
+    return f'"{pyw if pyw.exists() else exe}" "{HERE / "gui.pyw"}"'
+
+
+def autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_VALUE)
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def set_autostart(on: bool):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, _launch_command())
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+
+
+# --------------------------------------------------------------------------
+# Tray icon
+# --------------------------------------------------------------------------
+def make_icon_image(color: str):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((2, 2, 62, 62), fill=color)
+    d.ellipse((14, 14, 50, 50), fill=(255, 255, 255, 255))
+    d.ellipse((22, 22, 42, 42), fill=color)
+    return img
+
+
+class Tray:
+    """pystray icon on its own thread; menu clicks are posted to the GUI queue."""
+
+    def __init__(self, post):
+        import pystray
+        self._pystray = pystray
+        self._color = None
+        menu = pystray.Menu(
+            pystray.MenuItem("Show", lambda: post("show"), default=True),
+            pystray.MenuItem("Quit", lambda: post("quit")),
+        )
+        self.icon = pystray.Icon("sc_gforce_ffb", make_icon_image(GREY), APP_NAME, menu)
+        self.icon.run_detached()
+
+    def update(self, color: str, tooltip: str):
+        if color != self._color:
+            self._color = color
+            self.icon.icon = make_icon_image(color)
+        self.icon.title = tooltip[:127]
+
+    def stop(self):
+        try:
+            self.icon.stop()
+        except Exception:
+            pass
+
+
+# --------------------------------------------------------------------------
+# Window
+# --------------------------------------------------------------------------
+class Bar(tk.Canvas):
+    def __init__(self, master, width=190, height=14):
+        super().__init__(master, width=width, height=height, highlightthickness=0, bg="#e4e4e4")
+        self.w, self.h = width, height
+        self.rect = self.create_rectangle(0, 0, 0, height, width=0, fill=GREEN)
+
+    def set(self, frac: float, color: str = GREEN):
+        frac = min(1.0, max(0.0, frac))
+        self.coords(self.rect, 0, 0, round(self.w * frac), self.h)
+        self.itemconfigure(self.rect, fill=color)
+
+
+class App:
+    def __init__(self, root: tk.Tk, cfg: dict, setup_msgs: str):
+        self.root, self.cfg = root, cfg
+        self.q: queue.Queue[str] = queue.Queue()
+        self.scaler = core.Scaler(cfg, write_devices=True, log=lambda m: self.q.put("log:" + m))
+        self.tray = Tray(self.q.put)
+        self._build()
+        self.scaler.start()
+        threading.Thread(target=self._wait_show_event, daemon=True).start()
+
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        if cfg["start_silently"]:
+            root.withdraw()
+        if setup_msgs:
+            self.set_log(setup_msgs.strip().splitlines()[-1].strip("-> "))
+            if not cfg["start_silently"]:
+                root.after(300, lambda: messagebox.showinfo(APP_NAME, setup_msgs, parent=root))
+        self.tick()
+
+    # ---- layout ----
+    def _build(self):
+        r = self.root
+        r.title(APP_NAME)
+        r.resizable(False, False)
+        from PIL import ImageTk
+        self._icon = ImageTk.PhotoImage(make_icon_image(GREEN))
+        r.iconphoto(True, self._icon)
+        f = ttk.Frame(r, padding=10)
+        f.grid(sticky="nsew")
+        f.columnconfigure(1, minsize=200)
+        port = self.cfg["telemetry_address"].rpartition(":")[2]
+
+        def row(i, label):
+            ttk.Label(f, text=label).grid(row=i, column=0, sticky="w", pady=2)
+
+        def dot_label(i):
+            fr = ttk.Frame(f)
+            fr.grid(row=i, column=1, columnspan=2, sticky="w", padx=(12, 0))
+            c = tk.Canvas(fr, width=12, height=12, highlightthickness=0)
+            dot = c.create_oval(1, 1, 11, 11, fill=GREY, width=0)
+            c.pack(side="left", padx=(0, 6))
+            lbl = ttk.Label(fr, text="-")
+            lbl.pack(side="left")
+            return c, dot, lbl
+
+        row(0, f"Telemetry port {port}")
+        self.port_w = dot_label(0)
+        row(1, "Stream")
+        self.stream_w = dot_label(1)
+        row(2, "Ship")
+        self.ship_lbl = ttk.Label(f, text="-")
+        self.ship_lbl.grid(row=2, column=1, columnspan=2, sticky="w", padx=(12, 0))
+
+        row(3, "G-force")
+        self.g_bar = Bar(f)
+        self.g_bar.grid(row=3, column=1, sticky="w", padx=(12, 0))
+        self.g_lbl = ttk.Label(f, text="-", width=14, font=("Segoe UI", 10, "bold"))
+        self.g_lbl.grid(row=3, column=2, sticky="w", padx=(8, 0))
+
+        row(4, "FFB gain")
+        self.gain_bar = Bar(f)
+        self.gain_bar.grid(row=4, column=1, sticky="w", padx=(12, 0))
+        self.gain_lbl = ttk.Label(f, text="-", width=14)
+        self.gain_lbl.grid(row=4, column=2, sticky="w", padx=(8, 0))
+
+        row(5, "Devices")
+        self.dev_lbl = ttk.Label(f, text="-", wraplength=330)
+        self.dev_lbl.grid(row=5, column=1, columnspan=2, sticky="w", padx=(12, 0))
+
+        ttk.Separator(f).grid(row=6, column=0, columnspan=3, sticky="ew", pady=8)
+
+        self.v_tray = tk.BooleanVar(value=self.cfg["close_to_tray"])
+        self.v_silent = tk.BooleanVar(value=self.cfg["start_silently"])
+        self.v_auto = tk.BooleanVar(value=autostart_enabled())
+        opts = ttk.Frame(f)
+        opts.grid(row=7, column=0, columnspan=3, sticky="w")
+        ttk.Checkbutton(opts, text="Close to tray", variable=self.v_tray,
+                        command=self.on_toggle_tray).pack(anchor="w")
+        ttk.Checkbutton(opts, text="Run silently next time (start hidden in tray)",
+                        variable=self.v_silent, command=self.on_toggle_silent).pack(anchor="w")
+        ttk.Checkbutton(opts, text="Start with Windows", variable=self.v_auto,
+                        command=self.on_toggle_auto).pack(anchor="w")
+
+        btns = ttk.Frame(f)
+        btns.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        ttk.Button(btns, text="Open config", command=self.open_config).pack(side="left")
+        ttk.Button(btns, text="Reload config", command=self.reload_config).pack(side="left", padx=6)
+        ttk.Button(btns, text="Quit", command=self.quit).pack(side="right")
+
+        self.log_lbl = ttk.Label(f, text="", foreground=GREY, wraplength=360)
+        self.log_lbl.grid(row=9, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    # ---- periodic update ----
+    def tick(self):
+        while True:
+            try:
+                msg = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if msg == "show":
+                self.show()
+            elif msg == "quit":
+                self.quit()
+                return
+            elif msg.startswith("log:"):
+                self.set_log(msg[4:])
+
+        st = self.scaler.status
+        c, dot, lbl = self.port_w
+        c.itemconfigure(dot, fill=GREEN if st["port_open"] else RED)
+        lbl.configure(text="Open" if st["port_open"] else "Closed (game not running or telemetry off)")
+
+        c, dot, lbl = self.stream_w
+        if st["connected"] and st["g"] is not None:
+            color, text = GREEN, "Receiving G data"
+        elif st["connected"]:
+            color, text = AMBER, "Connected, no G meter (not flying)"
+        else:
+            color, text = GREY, "Waiting"
+        c.itemconfigure(dot, fill=color)
+        lbl.configure(text=text)
+        self.ship_lbl.configure(text=core.short_ship_name(st["vehicle"]).replace("_", " ") or "-")
+
+        g, gmax = st["g"], st["gmax"]
+        if g is None:
+            self.g_bar.set(0)
+            self.g_lbl.configure(text="-")
+        else:
+            limit = gmax if (gmax and gmax > 0) else self.cfg["g_high"]
+            frac = abs(g) / limit
+            self.g_bar.set(frac, RED if frac >= 0.9 else AMBER if frac >= 0.6 else GREEN)
+            self.g_lbl.configure(text=f"{g:+.2f} / {limit:.1f} G")
+        self.gain_bar.set(st["gain"])
+        self.gain_lbl.configure(text=f"{st['gain']:.0%}")
+
+        devs = st["devices"]
+        if devs:
+            names = {}
+            for d in devs:
+                names[d] = names.get(d, 0) + 1
+            self.dev_lbl.configure(text=", ".join(f"{n}x {d}" if n > 1 else d for d, n in names.items()))
+        else:
+            self.dev_lbl.configure(text="none found (still looking)")
+
+        tip = (f"{APP_NAME}\nG {g:+.2f}  gain {st['gain']:.0%}" if g is not None
+               else f"{APP_NAME}\n{text}  gain {st['gain']:.0%}")
+        self.tray.update(color, tip)
+        self.root.after(100, self.tick)
+
+    # ---- actions ----
+    def set_log(self, text: str):
+        self.log_lbl.configure(text=text)
+
+    def show(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.after(200, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def on_close(self):
+        if self.v_tray.get():
+            self.root.withdraw()
+        else:
+            self.quit()
+
+    def on_toggle_tray(self):
+        self.cfg["close_to_tray"] = self.v_tray.get()
+        core.save_config(CONFIG_PATH, {"close_to_tray": self.cfg["close_to_tray"]})
+
+    def on_toggle_silent(self):
+        self.cfg["start_silently"] = self.v_silent.get()
+        core.save_config(CONFIG_PATH, {"start_silently": self.cfg["start_silently"]})
+
+    def on_toggle_auto(self):
+        try:
+            set_autostart(self.v_auto.get())
+            self.set_log("Will start with Windows." if self.v_auto.get() else "Won't start with Windows.")
+        except OSError as e:
+            self.v_auto.set(autostart_enabled())
+            messagebox.showerror(APP_NAME, f"Couldn't change startup setting:\n{e}", parent=self.root)
+
+    def open_config(self):
+        os.startfile(CONFIG_PATH)
+
+    def reload_config(self):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                new = core.load_config(CONFIG_PATH)
+        except (OSError, ValueError) as e:
+            messagebox.showerror(APP_NAME, f"Config error:\n{e}", parent=self.root)
+            return
+        self.cfg.update(new)   # the engine reads this same dict every tick
+        warn = out.getvalue().strip()
+        self.set_log(warn or "Config reloaded (device selection applies on next device rescan).")
+
+    def _wait_show_event(self):
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = ctypes.c_void_p
+        h = k32.CreateEventW(None, False, False, SHOW_EVENT)
+        while True:
+            if k32.WaitForSingleObject(ctypes.c_void_p(h), 0xFFFFFFFF) == 0:
+                self.q.put("show")
+
+    def quit(self):
+        self.set_log("Restoring gain...")
+        self.root.update_idletasks()
+        self.scaler.stop()          # restores idle gain on the devices
+        self.tray.stop()
+        self.root.destroy()
+
+
+def _signal_existing_instance() -> bool:
+    k32 = ctypes.windll.kernel32
+    k32.OpenEventW.restype = ctypes.c_void_p
+    EVENT_MODIFY_STATE = 0x0002
+    h = k32.OpenEventW(EVENT_MODIFY_STATE, False, SHOW_EVENT)
+    if not h:
+        return False
+    k32.SetEvent(ctypes.c_void_p(h))
+    k32.CloseHandle(ctypes.c_void_p(h))
+    return True
+
+
+def main():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+
+    if not core.single_instance():
+        if not _signal_existing_instance():
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo(APP_NAME, "SC G-Force FFB is already running in a console window.")
+        return
+
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        cfg = core.load_config(CONFIG_PATH)
+        if cfg["auto_enable_telemetry"]:
+            core.setup_telemetry(cfg)
+    msgs = "\n".join(ln for ln in out.getvalue().splitlines() if not ln.startswith("wrote default"))
+
+    root = tk.Tk()
+    App(root, cfg, msgs)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

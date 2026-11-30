@@ -1,1 +1,3 @@
 grpcio>=1.60
+pystray>=0.19     # tray icon for gui.pyw
+pillow>=9         # tray icon image
