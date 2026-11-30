@@ -3,6 +3,8 @@
 Extra force feedback for **Star Citizen**, driven by the game's own local telemetry
 stream (added in 4.10.3 and 5.0). It runs in the background with a small tray GUI.
 
+These were programmed using Visual Studio Code, with the assistance of Claude Code.
+
 > **Tested on:** 2× Microsoft SideWinder Force Feedback 2 joysticks with Star Citizen
 > 4.10.3 LIVE (build 13220821).
 >
