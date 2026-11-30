@@ -28,9 +28,13 @@ METHOD = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
 F_RESP_HEADER, F_RESP_VEHICLE, F_RESP_FFB = 1, 3, 7
 F_VFRAME_STATE = 2
 F_VSTATE_NAME, F_VSTATE_CLASS, F_VSTATE_FLIGHT = 1, 2, 8
+F_VSTATE_ANNUNCIATORS, F_VSTATE_SHIELDS, F_VSTATE_HEALTH = 7, 10, 11
 F_FLIGHT_INSTRUMENTS = 3
 F_INSTR_SPEED, F_INSTR_GMETER = 1, 4
 F_GAUGE_CURRENT, F_GAUGE_MAX = 1, 2
+F_SHIELDS_LEVEL, F_SHIELDS_FACES = 1, 2
+F_ANN_SHLD, F_ANN_HIT = 4, 9          # AnnunciatorState enum: 1 nominal .. 6 major on
+F_FFB_GUNFIRE, F_FFB_STICK_SHAKER = 4, 5
 
 
 # --------------------------------------------------------------------------
@@ -84,6 +88,30 @@ def get_float(buf: bytes, num: int, default: float = 0.0) -> float:
     return default
 
 
+def get_varint(buf: bytes, num: int, default: int = 0) -> int:
+    for n, wt, v in fields(buf):
+        if n == num and wt == 0:
+            default = v
+    return default
+
+
+def has_field(buf: bytes, num: int) -> bool:
+    return any(n == num for n, _, _ in fields(buf))
+
+
+def get_repeated_float(buf: bytes, num: int) -> list[float]:
+    """Repeated float, packed (proto3 default) or unpacked."""
+    out: list[float] = []
+    for n, wt, v in fields(buf):
+        if n != num:
+            continue
+        if wt == 2:
+            out.extend(struct.unpack(f"<{len(v) // 4}f", v[: len(v) // 4 * 4]))
+        elif wt == 5:
+            out.append(struct.unpack("<f", v)[0])
+    return out
+
+
 def get_str(buf: bytes, num: int) -> str | None:
     s = sub(buf, num)
     return s.decode("utf-8", "replace") if s is not None else None
@@ -126,6 +154,15 @@ class TelemetryState:
     g_max: float | None = None
     vehicle: str | None = None
     last_vehicle_frame: float = 0.0    # time.monotonic() of last vehicle section
+    # Damage / weapons (None = not reported by this build / ship)
+    shield_level: float | None = None
+    shield_faces: tuple = ()
+    health: float | None = None
+    hit_light: int = 0                 # AnnunciatorState of the "hit" light
+    gunfire: float = 0.0               # game's own force feedback gunfire channel
+    stick_shaker: float = 0.0
+    last_ffb_frame: float = 0.0
+    damage_seq: int = 0                # increments whenever shields/health are updated
     frames: int = 0
     last_error: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -179,9 +216,14 @@ class TelemetryClient(threading.Thread):
         if self.on_raw:
             self.on_raw(raw)
         vframe = sub(raw, F_RESP_VEHICLE)
+        ffb = sub(raw, F_RESP_FFB)
         st = self.state
         with st.lock:
             st.frames += 1
+            if ffb is not None:
+                st.last_ffb_frame = time.monotonic()
+                st.gunfire = get_float(ffb, F_FFB_GUNFIRE)
+                st.stick_shaker = get_float(ffb, F_FFB_STICK_SHAKER)
             if vframe is None:
                 return          # partial frame without a vehicle section
             st.last_vehicle_frame = time.monotonic()
@@ -190,17 +232,47 @@ class TelemetryClient(threading.Thread):
             instr = sub(flight, F_FLIGHT_INSTRUMENTS) if flight is not None else None
             gauge = sub(instr, F_INSTR_GMETER) if instr is not None else None
             if vstate is not None:
-                st.vehicle = get_str(vstate, F_VSTATE_NAME) or get_str(vstate, F_VSTATE_CLASS)
+                name = get_str(vstate, F_VSTATE_NAME) or get_str(vstate, F_VSTATE_CLASS)
+                if name != st.vehicle:      # new ship: forget old damage baselines
+                    st.shield_level, st.shield_faces, st.health = None, (), None
+                st.vehicle = name
+                # Sub-sections missing from a frame keep their last value.
+                shields = sub(vstate, F_VSTATE_SHIELDS)
+                if shields is not None:
+                    st.shield_level = get_float(shields, F_SHIELDS_LEVEL)
+                    st.shield_faces = tuple(get_repeated_float(shields, F_SHIELDS_FACES))
+                    st.damage_seq += 1
+                if has_field(vstate, F_VSTATE_HEALTH):
+                    st.health = get_float(vstate, F_VSTATE_HEALTH)
+                    st.damage_seq += 1
+                ann = sub(vstate, F_VSTATE_ANNUNCIATORS)
+                if ann is not None:
+                    st.hit_light = get_varint(ann, F_ANN_HIT)
             if gauge is None:
                 st.g_current = st.g_max = None
             else:
                 st.g_current = get_float(gauge, F_GAUGE_CURRENT)
                 st.g_max = get_float(gauge, F_GAUGE_MAX)
 
-    def snapshot(self, stale_after: float = 3.0):
-        """(connected, g_current or None, g_max, vehicle) with staleness applied."""
+    def snapshot(self, stale_after: float = 3.0) -> dict:
+        """Thread-safe copy of the latest telemetry, with staleness applied."""
         st = self.state
         with st.lock:
-            fresh = (time.monotonic() - st.last_vehicle_frame) < stale_after
-            g = st.g_current if (st.connected and fresh) else None
-            return st.connected, g, st.g_max, st.vehicle, st.last_error
+            now = time.monotonic()
+            fresh = st.connected and (now - st.last_vehicle_frame) < stale_after
+            ffb_fresh = st.connected and (now - st.last_ffb_frame) < 0.5
+            return {
+                "connected": st.connected,
+                "error": st.last_error,
+                "g": st.g_current if fresh else None,
+                "gmax": st.g_max,
+                "vehicle": st.vehicle,
+                "in_vehicle": fresh,
+                "shield_level": st.shield_level if fresh else None,
+                "shield_faces": st.shield_faces if fresh else (),
+                "health": st.health if fresh else None,
+                "hit_light": st.hit_light if fresh else 0,
+                "damage_seq": st.damage_seq,
+                "gunfire": st.gunfire if ffb_fresh else 0.0,
+                "stick_shaker": st.stick_shaker if ffb_fresh else 0.0,
+            }

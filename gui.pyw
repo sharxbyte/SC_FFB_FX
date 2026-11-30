@@ -1,5 +1,5 @@
-"""
-SC G-Force FFB - small tray GUI.
+﻿"""
+SC FFB FX - small tray GUI.
 
 Double-click this file (runs with pythonw, no console), or use run_gforce_ffb.bat.
 Shows telemetry port / stream status, live G-force and FFB gain, and has
@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 
 import gforce_ffb as core  # noqa: E402
 
-APP_NAME = "SC G-Force FFB"
+APP_NAME = "SC FFB FX"
 CONFIG_PATH = HERE / "config.json"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "SCGForceFFB"
@@ -144,9 +144,12 @@ class App:
         from PIL import ImageTk
         self._icon = ImageTk.PhotoImage(make_icon_image(GREEN))
         r.iconphoto(True, self._icon)
-        f = ttk.Frame(r, padding=10)
-        f.grid(sticky="nsew")
+        outer = ttk.Frame(r, padding=10)
+        outer.grid(sticky="nsew")
+        f = ttk.LabelFrame(outer, text=" Monitor ", padding=8)
+        f.grid(row=0, column=0, sticky="nsew")
         f.columnconfigure(1, minsize=200)
+        self._build_effects(outer)
         port = self.cfg["telemetry_address"].rpartition(":")[2]
 
         def row(i, label):
@@ -186,7 +189,8 @@ class App:
         self.dev_lbl = ttk.Label(f, text="-", wraplength=330)
         self.dev_lbl.grid(row=5, column=1, columnspan=2, sticky="w", padx=(12, 0))
 
-        ttk.Separator(f).grid(row=6, column=0, columnspan=3, sticky="ew", pady=8)
+        f = ttk.Frame(outer)     # bottom area spans both columns
+        f.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         self.v_tray = tk.BooleanVar(value=self.cfg["close_to_tray"])
         self.v_silent = tk.BooleanVar(value=self.cfg["start_silently"])
@@ -200,14 +204,81 @@ class App:
         ttk.Checkbutton(opts, text="Start with Windows", variable=self.v_auto,
                         command=self.on_toggle_auto).pack(anchor="w")
 
+        f.columnconfigure(2, weight=1)
         btns = ttk.Frame(f)
         btns.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         ttk.Button(btns, text="Open config", command=self.open_config).pack(side="left")
         ttk.Button(btns, text="Reload config", command=self.reload_config).pack(side="left", padx=6)
         ttk.Button(btns, text="Quit", command=self.quit).pack(side="right")
 
-        self.log_lbl = ttk.Label(f, text="", foreground=GREY, wraplength=360)
+        self.log_lbl = ttk.Label(f, text="", foreground=GREY, wraplength=640)
         self.log_lbl.grid(row=9, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    EFFECTS = [  # (config prefix, label, has test button)
+        ("gforce", "G-force scaling", False),
+        ("gunfire", "Gunfire recoil", True),
+        ("shield_hit", "Shield hit jolt", True),
+        ("hull_hit", "Hull hit shake", True),
+    ]
+
+    def _build_effects(self, outer):
+        fx = ttk.LabelFrame(outer, text=" Effects ", padding=8)
+        fx.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        self.fx_vars = {}
+        r = 0
+        for key, label, has_test in self.EFFECTS:
+            on = tk.BooleanVar(value=self.cfg[f"{key}_enabled"])
+            amt = tk.DoubleVar(value=round(self.cfg[f"{key}_intensity"] * 100))
+            ttk.Checkbutton(fx, text=label, variable=on,
+                            command=lambda k=key: self.on_fx_toggle(k)).grid(row=r, column=0, columnspan=3,
+                                                                              sticky="w", pady=(4, 0))
+            row = ttk.Frame(fx)
+            row.grid(row=r + 1, column=0, columnspan=3, sticky="w", padx=(22, 0))
+            ttk.Label(row, text="Intensity").pack(side="left")
+            pct = ttk.Label(row, text=f"{amt.get():.0f}%", width=5)
+            scale = ttk.Scale(row, from_=0, to=100, variable=amt, length=130,
+                              command=lambda v, k=key: self.on_fx_slide(k, v))
+            scale.bind("<ButtonRelease-1>", lambda e, k=key: self.save_fx(k))
+            scale.pack(side="left", padx=6)
+            pct.pack(side="left")
+            if has_test:
+                ttk.Button(row, text="Test", width=5,
+                           command=lambda k=key: self.scaler.request_test(k.replace("_hit", ""))
+                           ).pack(side="left", padx=(4, 0))
+            self.fx_vars[key] = (on, amt, pct, row)
+            if not on.get():
+                row.grid_remove()
+            r += 2
+
+        ttk.Separator(fx).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8)
+        r += 1
+        self.fx_live = {}
+        for name in ("Shields", "Hull", "Gunfire", "Last effect"):
+            ttk.Label(fx, text=name).grid(row=r, column=0, sticky="nw")
+            lbl = ttk.Label(fx, text="-", wraplength=230)
+            lbl.grid(row=r, column=1, columnspan=2, sticky="w", padx=(10, 0))
+            self.fx_live[name] = lbl
+            r += 1
+
+    def on_fx_toggle(self, key):
+        on, _, _, row = self.fx_vars[key]
+        if on.get():
+            row.grid()
+        else:
+            row.grid_remove()
+        self.save_fx(key)
+
+    def on_fx_slide(self, key, value):
+        _, amt, pct, _ = self.fx_vars[key]
+        pct.configure(text=f"{float(value):.0f}%")
+        self.cfg[f"{key}_intensity"] = round(float(value)) / 100   # live, engine reads cfg
+
+    def save_fx(self, key):
+        on, amt, _, _ = self.fx_vars[key]
+        self.cfg[f"{key}_enabled"] = on.get()
+        self.cfg[f"{key}_intensity"] = round(amt.get()) / 100
+        core.save_config(CONFIG_PATH, {f"{key}_enabled": self.cfg[f"{key}_enabled"],
+                                       f"{key}_intensity": self.cfg[f"{key}_intensity"]})
 
     # ---- periodic update ----
     def tick(self):
@@ -260,6 +331,22 @@ class App:
             self.dev_lbl.configure(text=", ".join(f"{n}x {d}" if n > 1 else d for d, n in names.items()))
         else:
             self.dev_lbl.configure(text="none found (still looking)")
+
+        faces, lvl = st["shield_faces"], st["shield_level"]
+        if faces:
+            self.fx_live["Shields"].configure(text=" / ".join(f"{x:.0f}" for x in faces)
+                                              + (f"  (total {lvl:.0f})" if lvl is not None else ""))
+        else:
+            self.fx_live["Shields"].configure(text=f"{lvl:.0f}" if lvl is not None else "-")
+        hp = st["health"]
+        self.fx_live["Hull"].configure(text=(f"{hp:.0%}" if hp is not None and hp <= 1.0
+                                             else f"{hp:.0f}" if hp is not None else "-"))
+        self.fx_live["Gunfire"].configure(text=f"{st['gunfire']:.2f}" if st["connected"] else "-")
+        n_fx, n_dev = st["effect_devices"], len(st["devices"])
+        ev = st["last_event"] or "-"
+        if n_dev and n_fx < n_dev:
+            ev += f"  ({n_dev - n_fx} device(s) can't play effects)"
+        self.fx_live["Last effect"].configure(text=ev)
 
         tip = (f"{APP_NAME}\nG {g:+.2f}  gain {st['gain']:.0%}" if g is not None
                else f"{APP_NAME}\n{text}  gain {st['gain']:.0%}")
@@ -351,7 +438,7 @@ def main():
         if not _signal_existing_instance():
             r = tk.Tk()
             r.withdraw()
-            messagebox.showinfo(APP_NAME, "SC G-Force FFB is already running in a console window.")
+            messagebox.showinfo(APP_NAME, "SC FFB FX is already running in a console window.")
         return
 
     with contextlib.redirect_stdout(io.StringIO()) as out:

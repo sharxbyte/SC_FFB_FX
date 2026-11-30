@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import queue
 import signal
 import sys
 import threading
@@ -71,6 +72,40 @@ DEFAULTS = {
     # GUI (gui.pyw)
     "close_to_tray": True,         # window X hides to the tray instead of quitting
     "start_silently": False,       # next launch starts hidden in the tray
+
+    # ---- Effects (toggles + intensity 0..1, shown in the GUI's Effects column) ----
+    # G-force scaling: intensity = how much of the curve's reduction is applied.
+    "gforce_enabled": True,
+    "gforce_intensity": 1.0,
+    # Gunfire: recoil pulses pulling the stick back toward you while your guns fire.
+    "gunfire_enabled": False,
+    "gunfire_intensity": 0.5,
+    "gunfire_threshold": 0.05,     # game's gunfire channel value that counts as firing
+    "gunfire_interval_ms": 90,
+    "gunfire_pulse_ms": 35,
+    # Shield hits: a jolt pushing the stick away from the face that was hit.
+    "shield_hit_enabled": False,
+    "shield_hit_intensity": 0.6,
+    "shield_min_drop": 0.003,      # ignore drops smaller than this fraction of the face
+    "shield_full_scale_drop": 0.20,  # losing this fraction in one update = full-strength jolt
+    # Push direction per face, for shields reporting 2/4/6 faces. Degrees the stick is
+    # pushed: 0 forward, 90 right, 180 back toward you, 270 left. Face order is assumed
+    # front, back, left, right, top, bottom; verify with --record if a ship feels wrong.
+    "shield_face_push_deg": {"2": [180, 0], "4": [180, 0, 90, 270], "6": [180, 0, 90, 270, 0, 180]},
+    # Hull hits: a shake; bigger hits shake harder and faster.
+    "hull_hit_enabled": False,
+    "hull_hit_intensity": 0.6,
+    "hull_min_drop": 0.001,
+    "hull_full_scale_drop": 0.10,
+    # Effect direction calibration (device polar convention). Use the GUI Test buttons.
+    "effect_direction_offset_deg": 180,
+    "effect_flip_x": False,
+    "effect_flip_y": False,
+    # Keep effect strength independent of the G-force gain scaling.
+    "effects_ignore_gforce_gain": True,
+    # Send PID "Enable Actuators" when a device is found, for sticks whose motors stay
+    # off until a game enables them. Safe: it never resets or stops the game's effects.
+    "effects_enable_actuators": False,
 }
 
 LEGACY_KEYS = {"device_vid", "device_pid"}
@@ -255,6 +290,7 @@ class DeviceSet:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.devices = []
+        self.before_close = None   # callback(list_of_devices) run before handles close
 
     def _scan(self):
         from ffb_hid import find_pid_devices
@@ -270,6 +306,8 @@ class DeviceSet:
             for d in new:
                 d.close()
             return False
+        if self.before_close:
+            self.before_close(self.devices)
         for d in self.devices:
             d.close()
         self.devices = new
@@ -286,6 +324,8 @@ class DeviceSet:
         return ok
 
     def close(self, restore_gain: float | None = None):
+        if self.before_close:
+            self.before_close(self.devices)
         for d in self.devices:
             if restore_gain is not None:
                 d.set_gain(restore_gain)
@@ -329,26 +369,52 @@ class Scaler(threading.Thread):
         self.write_devices = write_devices
         self.log = log
         self._stop = threading.Event()
+        self._tests: "queue.SimpleQueue[str]" = queue.SimpleQueue()
         self.status = {"connected": False, "g": None, "gmax": None, "vehicle": None,
                        "error": None, "gain": cfg["idle_gain"], "target": cfg["idle_gain"],
-                       "devices": [], "port_open": False}
+                       "devices": [], "port_open": False, "effect_devices": 0,
+                       "shield_faces": (), "shield_level": None, "health": None,
+                       "gunfire": 0.0, "last_event": ""}
 
     def stop(self, timeout: float = 3.0):
         self._stop.set()
         if self.is_alive():
             self.join(timeout)
 
+    def request_test(self, name: str):
+        """Thread-safe: play a test effect ('gunfire', 'shield', 'hull')."""
+        self._tests.put(name)
+
+    def target_gain(self, snap: dict) -> float:
+        cfg = self.cfg
+        if snap["g"] is None or not cfg["gforce_enabled"]:
+            return cfg["idle_gain"]
+        curve = curve_gain(snap["g"], cfg, snap["gmax"])
+        return 1.0 - cfg["gforce_intensity"] * (1.0 - curve)
+
     def run(self):
+        from ffb_effects import EffectEngine
         from sc_telemetry import TelemetryClient
         cfg = self.cfg
         devices = DeviceSet(cfg)
+        effects = EffectEngine(cfg, self.log)
+        devices.before_close = effects.forget
         if self.write_devices:
             devices.rescan(announce=False)
+            effects.sync(devices.devices)
             if devices.devices:
                 self.log(f"found {len(devices.devices)} force feedback device(s)")
             else:
                 self.log("no force feedback device found yet (will keep looking)")
-        client = TelemetryClient(cfg["telemetry_address"])
+        rec = None
+        on_raw = None
+        if getattr(self, "record_path", None):
+            import struct
+            rec = open(self.record_path, "ab")
+
+            def on_raw(raw, _rec=rec):
+                _rec.write(struct.pack("<dI", time.time(), len(raw)) + raw)
+        client = TelemetryClient(cfg["telemetry_address"], on_raw=on_raw)
         client.start()
 
         smoother = Smoother(cfg["attack_s"], cfg["release_s"], cfg["idle_gain"])
@@ -360,12 +426,12 @@ class Scaler(threading.Thread):
             while not self._stop.is_set():
                 now = time.monotonic()
                 dt, prev = now - prev, now
-                connected, g, gmax, vehicle, err = client.snapshot(cfg["stale_after_s"])
-                target = cfg["idle_gain"] if g is None else curve_gain(g, cfg, gmax)
+                snap = client.snapshot(cfg["stale_after_s"])
+                target = self.target_gain(snap)
                 smoother.attack, smoother.release = cfg["attack_s"], cfg["release_s"]
                 gain = smoother.step(target, dt)
 
-                if connected:
+                if snap["connected"]:
                     is_open = True
                 elif now - last_port >= 2.0:
                     last_port = now
@@ -375,6 +441,7 @@ class Scaler(threading.Thread):
                     if now - last_rescan >= cfg["rescan_s"]:
                         last_rescan = now
                         if devices.rescan(announce=False):
+                            effects.sync(devices.devices)
                             last_sent = None
                             self.log(f"devices changed: {len(devices.devices)} connected")
                     level = round(gain * 255)
@@ -385,16 +452,61 @@ class Scaler(threading.Thread):
                             errs = [f"{d.product}: {d.last_error}" for d in devices.devices if d.last_error]
                             self.log(f"write failed ({'; '.join(errs)}), rescanning")
                             devices.close()
+                            effects.sync([])
                             last_rescan = 0.0
                         last_sent, last_send_t = level, now
+                    while True:
+                        try:
+                            effects.test(self._tests.get_nowait())
+                        except queue.Empty:
+                            break
+                    effects.update(snap, gain)
 
-                self.status = {"connected": connected, "g": g, "gmax": gmax, "vehicle": vehicle,
-                               "error": err, "gain": gain, "target": target,
-                               "devices": [d.product for d in devices.devices], "port_open": is_open}
+                self.status = {"connected": snap["connected"], "g": snap["g"], "gmax": snap["gmax"],
+                               "vehicle": snap["vehicle"], "error": snap["error"],
+                               "gain": gain, "target": target,
+                               "devices": [d.product for d in devices.devices], "port_open": is_open,
+                               "effect_devices": len(effects.players),
+                               "shield_faces": snap["shield_faces"], "shield_level": snap["shield_level"],
+                               "health": snap["health"], "gunfire": snap["gunfire"],
+                               "last_event": effects.last_event}
                 self._stop.wait(1.0 / max(1, cfg["update_hz"]))
         finally:
             client.stop()
+            if rec:
+                rec.close()
+            effects.close()
             devices.close(restore_gain=cfg["idle_gain"])
+
+
+def analyze_recording(path: Path):
+    """Print a timeline of the fields the effects use, from a --record file."""
+    import struct
+    from sc_telemetry import TelemetryClient
+    c = TelemetryClient()
+    c.state.connected = True
+    last = None
+    t0 = None
+    with open(path, "rb") as f:
+        while True:
+            hdr = f.read(12)
+            if len(hdr) < 12:
+                break
+            t, n = struct.unpack("<dI", hdr)
+            raw = f.read(n)
+            t0 = t if t0 is None else t0
+            c.state.last_vehicle_frame = c.state.last_ffb_frame = time.monotonic()
+            c._handle(raw)
+            s = c.snapshot()
+            faces = " ".join(f"{x:7.1f}" for x in s["shield_faces"])
+            hp = f"{s['health']:.3f}" if s["health"] is not None else "-"
+            g = f"{s['g']:+.2f}" if s["g"] is not None else "  -  "
+            lvl = f"{s['shield_level']:.1f}" if s["shield_level"] is not None else "-"
+            line = (f"G {g}  hull {hp}  hitlight {s['hit_light']}  gunfire {s['gunfire']:.2f}  "
+                    f"shield {lvl}  faces [{faces}]")
+            if line != last:
+                print(f"{t - t0:8.2f}s  {line}")
+                last = line
 
 
 def status_line(st: dict, show_devices: bool = True) -> str:
@@ -423,10 +535,17 @@ def main():
     ap.add_argument("--curve", action="store_true", help="print the gain curve and exit")
     ap.add_argument("--dump", action="store_true", help="print decoded raw frames and exit")
     ap.add_argument("--setup", action="store_true", help="enable SC telemetry and exit")
+    ap.add_argument("--record", type=Path, metavar="FILE",
+                    help="save raw telemetry frames to FILE while running (for calibration)")
+    ap.add_argument("--analyze", type=Path, metavar="FILE",
+                    help="print G / shields / health / gunfire over time from a --record file")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args()
 
     cfg = load_config(args.config)
+    if args.analyze:
+        analyze_recording(args.analyze)
+        return
     if args.curve:
         print_curve(cfg)
         return
@@ -464,6 +583,9 @@ def main():
         return
 
     scaler = Scaler(cfg, write_devices=not args.monitor, log=lambda m: print("\n" + m))
+    if args.record:
+        scaler.record_path = args.record
+        print(f"recording raw telemetry to {args.record}")
     running = True
 
     def _quit(*_):
