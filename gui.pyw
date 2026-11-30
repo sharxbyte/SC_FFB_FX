@@ -122,6 +122,7 @@ class App:
         self.root, self.cfg = root, cfg
         self.q: queue.Queue[str] = queue.Queue()
         self.scaler = core.Scaler(cfg, write_devices=True, log=lambda m: self.q.put("log:" + m))
+        self.scaler.config_path = CONFIG_PATH   # hand edits to config.json apply live
         self.tray = Tray(self.q.put)
         self._build()
         self.scaler.start()

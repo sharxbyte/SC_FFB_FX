@@ -369,7 +369,7 @@ class Scaler(threading.Thread):
         self.cfg = cfg
         self.write_devices = write_devices
         self.log = log
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self._tests: "queue.SimpleQueue[str]" = queue.SimpleQueue()
         self.status = {"connected": False, "g": None, "gmax": None, "vehicle": None,
                        "error": None, "gain": cfg["idle_gain"], "target": cfg["idle_gain"],
@@ -378,7 +378,7 @@ class Scaler(threading.Thread):
                        "gunfire": 0.0, "last_event": ""}
 
     def stop(self, timeout: float = 3.0):
-        self._stop.set()
+        self._halt.set()
         if self.is_alive():
             self.join(timeout)
 
@@ -424,13 +424,30 @@ class Scaler(threading.Thread):
         is_open = port_open(cfg["telemetry_address"])
         prev = time.monotonic()
         try:
-            while not self._stop.is_set():
+            while not self._halt.is_set():
                 now = time.monotonic()
                 dt, prev = now - prev, now
                 snap = client.snapshot(cfg["stale_after_s"])
                 target = self.target_gain(snap)
                 smoother.attack, smoother.release = cfg["attack_s"], cfg["release_s"]
                 gain = smoother.step(target, dt)
+
+                cp = getattr(self, "config_path", None)
+                if cp and now - getattr(self, "_cfg_check", 0.0) >= 1.0:
+                    self._cfg_check = now
+                    try:
+                        mt = cp.stat().st_mtime
+                        if getattr(self, "_cfg_mtime", None) is None:
+                            self._cfg_mtime = mt
+                        elif mt != self._cfg_mtime:
+                            self._cfg_mtime = mt
+                            import contextlib
+                            import io
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                cfg.update(load_config(cp))
+                            self.log("config.json changed: reloaded")
+                    except (OSError, ValueError) as e:
+                        self.log(f"config reload failed: {e}")
 
                 if snap["connected"]:
                     is_open = True
@@ -471,7 +488,7 @@ class Scaler(threading.Thread):
                                "shield_faces": snap["shield_faces"], "shield_level": snap["shield_level"],
                                "health": snap["health"], "gunfire": snap["gunfire"],
                                "last_event": effects.last_event}
-                self._stop.wait(1.0 / max(1, cfg["update_hz"]))
+                self._halt.wait(1.0 / max(1, cfg["update_hz"]))
         finally:
             client.stop()
             if rec:
@@ -584,6 +601,7 @@ def main():
         return
 
     scaler = Scaler(cfg, write_devices=not args.monitor, log=lambda m: print("\n" + m))
+    scaler.config_path = args.config
     if args.record:
         scaler.record_path = args.record
         print(f"recording raw telemetry to {args.record}")

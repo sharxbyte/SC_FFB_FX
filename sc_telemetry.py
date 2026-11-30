@@ -175,17 +175,17 @@ class TelemetryClient(threading.Thread):
         self.address = address
         self.state = TelemetryState()
         self.on_raw = on_raw            # optional callback(bytes) for debugging
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self._call = None
 
     def stop(self):
-        self._stop.set()
+        self._halt.set()
         if self._call is not None:
             self._call.cancel()
 
     def run(self):
         backoff = 1.0
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             try:
                 with grpc.insecure_channel(self.address) as ch:
                     rpc = ch.unary_stream(METHOD)   # no (de)serializers -> raw bytes
@@ -197,7 +197,7 @@ class TelemetryClient(threading.Thread):
                                 self.state.last_error = None
                             backoff = 1.0
                         self._handle(raw)
-                        if self._stop.is_set():
+                        if self._halt.is_set():
                             break
             except grpc.RpcError as e:
                 code = e.code() if hasattr(e, "code") else None
@@ -209,7 +209,7 @@ class TelemetryClient(threading.Thread):
                 with self.state.lock:
                     self.state.connected = False
                     self.state.last_error = f"{type(e).__name__}: {e}"
-            if self._stop.wait(backoff):
+            if self._halt.wait(backoff):
                 break
             backoff = min(backoff * 2, 10.0)
 
