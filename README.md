@@ -21,6 +21,11 @@ These were programmed using Visual Studio Code, with the assistance of Claude Co
 | **Missile launch kick** | One kick per launch that tapers off over about a second, stronger for bigger missiles. |
 | **Hits** | One jerk per hit. A shake while you're taking constant hits. |
 | **Crash / explosion** | A short, strong shake on impact or death, scaled by how hard you hit. |
+| **Stick shaker** (5.0+) | The game's own stick-shaker channel, as a fast shake while it's on. |
+
+Every effect can also be streamed to **other haptic hardware**: SimHub (bass shakers and
+tactile transducers through its UDPConnector plugin), Arduino-driven motors over serial, or
+any custom tool. See [External haptics](#external-haptics-simhub-arduino-bass-shakers).
 
 Every effect has an on/off toggle and an intensity slider. It doesn't use Joystick
 Gremlin, vJoy or DirectInput hooks, and it doesn't edit game files beyond enabling
@@ -74,6 +79,8 @@ patch turns it on, these switch over automatically, with no update:
 | Directional hits | Ships with **shield faces** get pushed away from the face that was hit; **bubble shields** get an alternating jerk. |
 | Gunfire | The game's **gunfire channel:** per-shot recoil kicks back toward you. The trigger shake turns off while that channel is live. |
 | Missile mode | Reported by the game; the mode key is no longer needed. |
+| Stick shaker | The game's `stick_shaker` channel becomes a fast shake. |
+| The game's own FFB request | Per-axis `resistance` / `damping` (angular and linear X/Y/Z) are parsed and streamed to external haptics. |
 | G-force, crash, death | Unchanged. |
 
 This works as long as the game doesn't significantly change what those fields mean.
@@ -105,8 +112,10 @@ actually sends the data (`--record` / `--analyze` capture it):
   the per-trigger weapon groups.
 - **Missiles:** detect launches from telemetry instead of trigger presses, and read the
   missile size from the loadout if the game reports it.
-- **The game's own force feedback hints** (`ForceFeedbackFrame` angular/linear resistance,
-  damping, `stick_shaker`): blend them in if they turn out to be useful.
+- **The game's own force feedback request** (`ForceFeedbackFrame` angular/linear resistance
+  and damping per axis): already parsed and streamed. Once real values can be seen, use them
+  to drive spring/damper effects on the sticks directly, which also covers setups where the
+  sticks are hidden from the game (HidHide/vJoy).
 - **Death:** use the game's `ACTOR_DEAD` event if it's sent.
 
 ## How it works
@@ -178,6 +187,39 @@ the game's own effects. If HidHide hides the device from the game, there's nothi
 - **Missile size:** the game doesn't say which missile you fired, so set `missile_size`
   (default 2) to suit your loadout.
 
+## External haptics (SimHub, Arduino, bass shakers)
+
+Every effect publishes a live 0–1 level, and SC FFB FX can stream them at 60 Hz to other
+hardware. It works with or without force feedback sticks connected.
+
+| Channel | Meaning |
+|---|---|
+| `gforce`, `gain` | G-force level (\|G\| / `g_high`) and the stick strength being applied |
+| `gunfire` | Firing (held while firing; per-shot pulses on 5.0+) |
+| `missile` | Missile launch kick, tapering over ~1 s |
+| `hit`, `hit_energy`, `hit_ballistic` | Hit jerks (energy/ballistic split on 5.0+) |
+| `hits_sustained` | Constant hits |
+| `crash` | Crash / explosion |
+| `stick_shaker` | The game's stick shaker (5.0+) |
+| `g`, `g_max`, `ffb_<angular\|linear>_<x\|y\|z>_<resistance\|damping>` | Raw values |
+
+**UDP JSON** (`"haptic_udp_enabled": true`, default `127.0.0.1:20777`) sends one JSON object
+per packet, e.g. `{"gforce":0.42,"gunfire":0.0,"hit":0.18,...,"g":6.3}`.
+- **SimHub:** install the [UDPConnector plugin](https://github.com/markhannon/OfficialSimHubUDPConnector)
+  (JSON key/value over UDP) and point it at the same port. The values then show up as
+  properties you can map to ShakeIt bass shaker effects, Arduino outputs, dashboards or LEDs.
+- **Anything else** (Node-RED, a Python script, a custom bridge): read UDP JSON on that port.
+
+**Serial** (`"haptic_serial_enabled": true`, `"haptic_serial_port": "COM3"`, 115200 baud;
+needs `pip install pyserial`) sends one text line per update for an Arduino:
+`G:0.42,GF:0.00,MS:0.00,HT:0.18,HS:0.00,CR:0.00,SS:0.00`.
+[arduino/SC_FFB_FX_Haptics](arduino/SC_FFB_FX_Haptics/SC_FFB_FX_Haptics.ino) is a ready-to-flash
+example that maps each channel to a PWM pin, for vibration motors or solenoids through a
+driver, or a bass-shaker amp. All outputs drop to zero if the stream stops.
+
+Outputs can be switched on, off or re-pointed in `config.json` while the program runs. The
+GUI's **Haptics out** line shows what's active.
+
 ## The GUI
 
 - **Monitor column:** telemetry port, stream status, ship, G-force bar, FFB gain, devices.
@@ -228,12 +270,13 @@ names. Don't share them publicly.
 The release EXE was built with [Nuitka](https://nuitka.net) 4.3 and Python 3.11:
 
 ```
-pip install nuitka grpcio pystray pillow
+pip install nuitka grpcio pystray pillow pyserial
 python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-inter ^
   --include-module=pystray._win32 --include-package=grpc --include-module=gforce_ffb ^
   --include-module=sc_schema --include-module=ffb_effects --include-module=ffb_hid ^
-  --include-module=sc_telemetry --assume-yes-for-downloads ^
-  --output-filename=SC_FFB_FX.exe gui.pyw
+  --include-module=sc_telemetry --include-module=haptics_out --include-module=serial ^
+  --include-data-files=assets/made_by_the_community.png=assets/made_by_the_community.png ^
+  --assume-yes-for-downloads --output-filename=SC_FFB_FX.exe gui.pyw
 ```
 
 ## Troubleshooting
@@ -243,6 +286,17 @@ python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-int
   `Local services server is running on 127.0.0.1:2942` when it's on.
 - **A stick plays nothing:** check the FFB2's power adapter first, then try
   `"effects_enable_actuators": true`.
+
+## Credits
+
+- **Ravaxx** ([@Ravaxx](https://github.com/Ravaxx)) shared results from his own telemetry API
+  queries that confirmed the `ForceFeedbackFrame` layout (per-axis angular/linear
+  resistance and damping, gunfire, stick shaker) used for the stick shaker and the game's
+  force feedback request.
+- Telemetry schema background from the community projects
+  [sc-telemetry-deck](https://github.com/Sokren/sc-telemetry-deck) and
+  [sc_make_proto](https://github.com/Purzifal/sc_make_proto).
+- The "Made by the Community" badge in the GUI is from Cloud Imperium Games' community fan kit.
 
 ## License
 

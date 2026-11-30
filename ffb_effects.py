@@ -521,6 +521,8 @@ class EffectEngine:
         # low. While an effect plays we raise the gain to at least its strength.
         self.apply_gain = None                    # callback(gain) to write it immediately
         self._floor, self._floor_until = 0.0, 0.0
+        from haptics_out import HapticBus
+        self.bus = HapticBus()                    # live levels for external haptics
         self._holds: dict[str, dict[str, int]] = {}   # generic held shakes by name
         self._hold_refresh: dict[str, float] = {}
 
@@ -649,10 +651,12 @@ class EffectEngine:
             self.pending = [x for x in self.pending if x[0] > now]
             for _, meth, args in due:
                 getattr(self, meth)(*args)
-        if not self.players:
-            return
+        # No early exit without FFB sticks: effects still drive external haptics outputs
+        # (SimHub, Arduino); with no players the stick writes are simply no-ops.
 
         c = self.cfg
+        self._publish_raw(snap)
+        self._stick_shaker(snap)
         self._update_missile_mode(snap)
         self._crash_and_explosion(snap, now)
         if self.missile_mode:
@@ -732,10 +736,12 @@ class EffectEngine:
         c = self.cfg
         count, avg_w = self._fire_guns(snap or {}, now) if c["gunfire_enabled"] else (0.0, 0.0)
         if count <= 0:
+            self.bus.hold("gunfire", 0.0)
             if self._fire_blocks:
                 self._stop_fire()
             return
         s = self._fire_strength(count, avg_w)
+        self.bus.hold("gunfire", s)
         period = int(c["gunfire_shake_period_ms"])
         if self._fire_blocks:
             if abs(s - self._fire_s) > 0.01:          # trigger set changed: adjust in place
@@ -786,6 +792,8 @@ class EffectEngine:
             self._impact(c["hit_light_size"], c["hull_hit_intensity"])
             self.last_event = "hit"
         sustained = lit and now - getattr(self, "_hit_on_since", now) >= c["sustained_hit_s"]
+        self.bus.hold("hits_sustained", c["hull_hit_intensity"] * c["sustained_hit_strength"]
+                      if sustained else 0.0)
         self._hold("hits", sustained, c["hull_hit_intensity"] * c["sustained_hit_strength"],
                    c["hit_shake_period_ms"], 45, "taking sustained hits")
 
@@ -824,6 +832,7 @@ class EffectEngine:
             return
         self._burst_until = now + self.cfg["crash_shake_ms"] / 1000
         self._shake(45, s, 35, self.cfg["crash_shake_ms"])
+        self.bus.pulse("crash", s, self.cfg["crash_shake_ms"])
         self.last_event = f"{kind}!"
 
     def _hold(self, key, active, s, period_ms, direction, label):
@@ -855,6 +864,29 @@ class EffectEngine:
                 blocks[path] = blk
         self._hold_refresh[key] = now + self.cfg["hold_refresh_s"]
         self.last_event = label
+
+    def _publish_raw(self, snap):
+        """Raw values for external haptics (G, and the game's own per-axis FFB request)."""
+        g, gmax = snap.get("g"), snap.get("gmax")
+        raw = {"g": round(g, 3) if g is not None else 0.0, "g_max": gmax or 0.0}
+        lim = self.cfg["g_high"] if not (self.cfg.get("g_high_from_ship") and gmax) else gmax
+        self.bus.hold("gforce", min(1.0, abs(g or 0.0) / lim) if lim else 0.0)
+        for kind, axes in (snap.get("ffb_axes") or {}).items():
+            for ax, (res, damp) in axes.items():
+                raw[f"ffb_{kind}_{ax}_resistance"] = round(res, 4)
+                raw[f"ffb_{kind}_{ax}_damping"] = round(damp, 4)
+        self.bus.set_raw(**raw)
+
+    def _stick_shaker(self, snap):
+        """The game's own stick-shaker channel (5.0+ ForceFeedbackFrame.stick_shaker, e.g.
+        stall/overspeed warnings): a fast held shake while it's above the threshold."""
+        c = self.cfg
+        v = snap.get("stick_shaker") or 0.0
+        active = (c["stick_shaker_enabled"] and bool(snap.get("ffb_live"))
+                  and v > c["stick_shaker_threshold"])
+        s = c["stick_shaker_intensity"] * min(1.0, v)
+        self.bus.hold("stick_shaker", s if active else 0.0)
+        self._hold("stick_shaker", active, s, c["stick_shaker_period_ms"], 0, "stick shaker")
 
     def _stop_hit(self):
         for key in list(self._holds):
@@ -903,6 +935,7 @@ class EffectEngine:
         size = c["missile_size"] if size is None else size
         s = c["missile_intensity"] * min(1.0, (size / 9) ** 0.6)
         self._kick(180, s, c["missile_kick_ms"], fade=1.0)
+        self.bus.pulse("missile", s, c["missile_kick_ms"])
         self.last_event = f"missile launch (S{size:g}): kick {s:.0%}"
 
     def _stop_fire(self):
@@ -941,6 +974,7 @@ class EffectEngine:
         if c["gunfire_enabled"] and (rising or plateau):
             s = c["gunfire_intensity"] * _lerp(0.4, 1.0, min(1.0, v))
             self._kick(180, s, c["gunfire_pulse_ms"], fade=0.7)
+            self.bus.pulse("gunfire", s, c["gunfire_pulse_ms"] * 2)
             self.last_event = f"gunfire recoil ({'shot' if rising else 'sustained'}, {v:.2f})"
 
     # ---- damage (needs shield/hull values: 5.0+) ----
@@ -1059,8 +1093,11 @@ class EffectEngine:
 
         if kind == "ballistic":
             self._kick(push, s, _lerp(35, 90, n), fade=0.6)                       # sharp
+            self.bus.pulse("hit_ballistic", s, _lerp(80, 200, n))
         else:
             self._kick(push, s, _lerp(60, 140, n), fade=0.8, attack_ms=int(_lerp(20, 40, n)))
+            self.bus.pulse("hit_energy", s, _lerp(120, 260, n))
+        self.bus.pulse("hit", s, _lerp(80, 220, n))
         names = FACE_NAMES.get(len(faces), [])
         where = ", ".join(names[i] if 0 <= i < len(names) else "shield" for i, _ in hits)
         self.last_event = (f"{kind} hit, shields {'up' if shielded else 'down'}"
@@ -1077,6 +1114,7 @@ class EffectEngine:
         jitter = (time.monotonic() * 997) % 40 - 20          # vary the angle a little
         push = (45 if self._impact_flip else 225) + jitter    # diagonal: both axes move
         self._kick(push, s, _lerp(35, 90, n), fade=0.6)
+        self.bus.pulse("hit", s, _lerp(80, 200, n))
 
     # ---- GUI test buttons ----
     def test(self, name: str):

@@ -1,4 +1,4 @@
-﻿"""
+"""
 SC FFB FX - small tray GUI.
 
 Double-click this file (runs with pythonw, no console), or use run_gforce_ffb.bat.
@@ -193,6 +193,15 @@ class App:
         self.dev_lbl = ttk.Label(f, text="-", wraplength=330)
         self.dev_lbl.grid(row=5, column=1, columnspan=2, sticky="w", padx=(12, 0))
 
+        row(6, "Haptics out")
+        self.hap_lbl = ttk.Label(f, text="-", wraplength=330)
+        self.hap_lbl.grid(row=6, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        f.rowconfigure(7, weight=1)
+        self._logo = self._load_logo(255)
+        if self._logo:   # fills the empty space under the monitor rows
+            tk.Label(f, image=self._logo, borderwidth=0).grid(row=7, column=0, columnspan=3,
+                                                              padx=6, pady=(6, 0))
+
         f = ttk.Frame(outer)     # bottom area spans both columns
         f.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
@@ -218,11 +227,23 @@ class App:
         self.log_lbl = ttk.Label(f, text="", foreground=GREY, wraplength=640)
         self.log_lbl.grid(row=9, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
+    @staticmethod
+    def _load_logo(size: int):
+        """'Made by the Community' badge (Star Citizen fan kit). Bundled next to the code
+        (inside the exe when compiled), so it's found via __file__, not APP_DIR."""
+        try:
+            from PIL import Image, ImageTk
+            img = Image.open(HERE / "assets" / "made_by_the_community.png").convert("RGBA")
+            return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+        except (OSError, ImportError):
+            return None
+
     EFFECTS = [  # (config prefix, label, has test button)
         ("gforce", "G-force scaling", False),
         ("gunfire", "Gunfire shake", True),
         ("missile", "Missile launch kick", True),
         ("crash", "Crash / explosion", True),
+        ("stick_shaker", "Stick shaker (5.0+)", False),
         ("shield_hit", "Shield hit jolt", True),
         ("hull_hit", "Hull hit shake", True),
     ]
@@ -235,26 +256,26 @@ class App:
         for key, label, has_test in self.EFFECTS:
             on = tk.BooleanVar(value=self.cfg[f"{key}_enabled"])
             amt = tk.DoubleVar(value=round(self.cfg[f"{key}_intensity"] * 100))
+            # One line per effect: toggle | intensity slider | % | Test (slider hidden when off)
             ttk.Checkbutton(fx, text=label, variable=on,
-                            command=lambda k=key: self.on_fx_toggle(k)).grid(row=r, column=0, columnspan=3,
-                                                                              sticky="w", pady=(4, 0))
+                            command=lambda k=key: self.on_fx_toggle(k)).grid(row=r, column=0,
+                                                                              sticky="w", pady=2)
             row = ttk.Frame(fx)
-            row.grid(row=r + 1, column=0, columnspan=3, sticky="w", padx=(22, 0))
-            ttk.Label(row, text="Intensity").pack(side="left")
+            row.grid(row=r, column=1, columnspan=2, sticky="w", padx=(8, 0))
             pct = ttk.Label(row, text=f"{amt.get():.0f}%", width=5)
-            scale = ttk.Scale(row, from_=0, to=100, variable=amt, length=130,
+            scale = ttk.Scale(row, from_=0, to=100, variable=amt, length=110,
                               command=lambda v, k=key: self.on_fx_slide(k, v))
             scale.bind("<ButtonRelease-1>", lambda e, k=key: self.save_fx(k))
-            scale.pack(side="left", padx=6)
+            scale.pack(side="left", padx=(0, 6))
             pct.pack(side="left")
             if has_test:
                 ttk.Button(row, text="Test", width=5,
                            command=lambda k=key: self.scaler.request_test(k.replace("_hit", ""))
-                           ).pack(side="left", padx=(4, 0))
+                           ).pack(side="left", padx=(2, 0))
             self.fx_vars[key] = (on, amt, pct, row)
             if not on.get():
                 row.grid_remove()
-            r += 2
+            r += 1
 
         ttk.Separator(fx).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8)
         r += 1
@@ -347,6 +368,12 @@ class App:
         hp = st["health"]
         self.fx_live["Hull"].configure(text=(f"{hp:.0%}" if hp is not None and hp <= 1.0
                                              else f"{hp:.0f}" if hp is not None else "-"))
+        outs = []
+        if self.cfg.get("haptic_udp_enabled"):
+            outs.append(f"UDP {self.cfg['haptic_udp_host']}:{self.cfg['haptic_udp_port']}")
+        if self.cfg.get("haptic_serial_enabled"):
+            outs.append(f"serial {self.cfg['haptic_serial_port']}")
+        self.hap_lbl.configure(text=", ".join(outs) if outs else "off (enable in config)")
         sch = st.get("schema")
         if sch and sch.get("reports"):
             have = set(sch["reports"])

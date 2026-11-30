@@ -174,6 +174,23 @@ DEFAULTS = {
     # Send PID "Enable Actuators" when a device is found, for sticks whose motors stay
     # off until a game enables them. Safe: it never resets or stops the game's effects.
     "effects_enable_actuators": False,
+    # Stick shaker: the game's own stick-shaker channel (5.0+ ForceFeedbackFrame), played
+    # as a fast held shake while it's on.
+    "stick_shaker_enabled": True,
+    "stick_shaker_intensity": 0.4,
+    "stick_shaker_threshold": 0.05,
+    "stick_shaker_period_ms": 30,
+    # ---- External haptics (SimHub, Arduino, bass shakers, custom tools) ----
+    # Every effect's live 0..1 level is streamed out; see haptics_out.py for the channels.
+    # UDP JSON works with SimHub's UDPConnector plugin or any bridge listening on the port.
+    "haptic_udp_enabled": False,
+    "haptic_udp_host": "127.0.0.1",
+    "haptic_udp_port": 20777,
+    # Serial: one text line per update for an Arduino (needs pyserial). See arduino/.
+    "haptic_serial_enabled": False,
+    "haptic_serial_port": "COM3",
+    "haptic_serial_baud": 115200,
+    "haptic_output_hz": 60,
 }
 
 LEGACY_KEYS = {"device_vid", "device_pid"}
@@ -511,6 +528,9 @@ class Scaler(threading.Thread):
             if devices.devices and devices.set_gain(g):
                 last_sent, last_send_t = round(g * 255), time.monotonic()
         effects.apply_gain = apply_gain_now
+        from haptics_out import HapticOutputs
+        outputs = HapticOutputs(effects.bus, cfg, self.log)   # SimHub / Arduino / custom
+        outputs.start()
         last_rescan = last_port = time.monotonic()
         is_open = port_open(cfg["telemetry_address"])
         prev = time.monotonic()
@@ -572,6 +592,7 @@ class Scaler(threading.Thread):
                         except queue.Empty:
                             break
                     effects.update(snap, gain)
+                    effects.bus.hold("gain", gain)
 
                 self.status = {"connected": snap["connected"], "g": snap["g"], "gmax": snap["gmax"],
                                "vehicle": snap["vehicle"], "error": snap["error"],
@@ -589,6 +610,7 @@ class Scaler(threading.Thread):
             client.stop()
             if rec:
                 rec.close()
+            outputs.stop()
             effects.close()
             devices.close(restore_gain=cfg["idle_gain"])
 

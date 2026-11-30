@@ -38,6 +38,12 @@ F_RESP_ACTOR, F_AFRAME_STATE, F_ASTATE_OPERATOR_MODE = 6, 2, 5
 F_AFRAME_VITALS, F_VITALS_HEALTH = 1, 1   # ActorVitals.health is a Gauge (current, max)
 OPERATOR_MODE_MISSILE = 5             # ActorOperatorMode; not sent by 4.10.x
 F_FFB_GUNFIRE, F_FFB_STICK_SHAKER = 4, 5
+# ForceFeedbackFrame layout (confirmed by Ravaxx from live API queries):
+#   angular = 2, linear = 3 : FeedbackAxes { x = 1, y = 2, z = 3 }
+#   each axis : AxisFeedback { resistance = 1, damping = 2 }   (field 1 of the frame deleted)
+F_FFB_ANGULAR, F_FFB_LINEAR = 2, 3
+F_AXES_X, F_AXES_Y, F_AXES_Z = 1, 2, 3
+F_AXIS_RESISTANCE, F_AXIS_DAMPING = 1, 2
 F_RESP_WEAPONS = 4
 F_WFRAME_WEAPON = 4                   # repeated WeaponState
 F_WEAPON_NAME, F_WEAPON_POWERED, F_WEAPON_READY, F_WEAPON_IN_PRESET = 1, 2, 3, 4
@@ -74,6 +80,13 @@ LABELS = {
     "F_VITALS_HEALTH": ("ActorVitals", "health"),
     "F_FFB_GUNFIRE": ("ForceFeedbackFrame", "gunfire"),
     "F_FFB_STICK_SHAKER": ("ForceFeedbackFrame", "stick_shaker"),
+    "F_FFB_ANGULAR": ("ForceFeedbackFrame", "angular"),
+    "F_FFB_LINEAR": ("ForceFeedbackFrame", "linear"),
+    "F_AXES_X": ("FeedbackAxes", "x"),
+    "F_AXES_Y": ("FeedbackAxes", "y"),
+    "F_AXES_Z": ("FeedbackAxes", "z"),
+    "F_AXIS_RESISTANCE": ("AxisFeedback", "resistance"),
+    "F_AXIS_DAMPING": ("AxisFeedback", "damping"),
     "F_WFRAME_WEAPON": ("WeaponsFrame", "weapons"),
     "F_WEAPON_NAME": ("WeaponState", "name"),
     "F_WEAPON_POWERED": ("WeaponState", "is_powered"),
@@ -227,6 +240,9 @@ class TelemetryState:
     stick_shaker: float = 0.0
     last_ffb_frame: float = 0.0
     ffb_seq: int = 0                   # increments with every force feedback section received
+    # The game's own per-axis force feedback request: {"angular"/"linear": {"x"/"y"/"z":
+    # (resistance, damping)}}. Empty until a build sends the ForceFeedbackFrame.
+    ffb_axes: dict = field(default_factory=dict)
     # Weapons: tuple of (name, powered, ready_to_fire, in_preset). A weapon drops out of
     # "ready" briefly when it fires, which is how 4.10.x exposes gunfire.
     weapons: tuple = ()
@@ -327,6 +343,17 @@ class TelemetryClient(threading.Thread):
                 st.ffb_seq += 1
                 st.gunfire = get_float(ffb, F_FFB_GUNFIRE)
                 st.stick_shaker = get_float(ffb, F_FFB_STICK_SHAKER)
+                axes = {}
+                for kind, num in (("angular", F_FFB_ANGULAR), ("linear", F_FFB_LINEAR)):
+                    fa = sub(ffb, num)
+                    if fa is None:
+                        continue
+                    axes[kind] = {}
+                    for ax, anum in (("x", F_AXES_X), ("y", F_AXES_Y), ("z", F_AXES_Z)):
+                        af = sub(fa, anum)
+                        axes[kind][ax] = ((get_float(af, F_AXIS_RESISTANCE), get_float(af, F_AXIS_DAMPING))
+                                          if af is not None else (0.0, 0.0))
+                st.ffb_axes = axes
             if vframe is None:
                 return          # partial frame without a vehicle section
             st.last_vehicle_frame = time.monotonic()
@@ -378,6 +405,7 @@ class TelemetryClient(threading.Thread):
                 "damage_seq": st.damage_seq,
                 "gunfire": st.gunfire if ffb_fresh else 0.0,
                 "ffb_seq": st.ffb_seq,
+                "ffb_axes": st.ffb_axes if ffb_fresh else {},
                 "ffb_live": ffb_fresh,
                 "weapons": st.weapons if (st.connected and now - st.last_weapons_frame < 1.0) else (),
                 "weapons_seq": st.weapons_seq,

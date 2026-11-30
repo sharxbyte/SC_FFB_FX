@@ -1,3 +1,4 @@
 grpcio>=1.60
 pystray>=0.19     # tray icon for gui.pyw
-pillow>=9         # tray icon image
+pillow>=9         # tray icon image and logo
+pyserial>=3.5     # optional: Arduino serial haptics output
