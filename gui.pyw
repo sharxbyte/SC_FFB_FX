@@ -27,6 +27,11 @@ import gforce_ffb as core  # noqa: E402
 APP_NAME = "SC FFB FX"
 CONFIG_PATH = core.APP_DIR / "config.json"   # next to the .exe when compiled
 COMPILED = "__compiled__" in globals()
+ICON_PATH = HERE / "assets" / "sc_ffb_fx.ico"   # bundled data: next to the code / inside the exe
+WINDOW_ICON_PATH = HERE / "assets" / "app_window.ico"   # title bar + taskbar (no lettering)
+TRAY_ICONS = {"on": HERE / "assets" / "tray_connected.png",   # ship in green
+              "off": HERE / "assets" / "tray_waiting.png"}    # ship in grey
+APP_ID = "sharxbyte.SC_FFB_FX"                   # own taskbar identity (not python.exe's)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "SCGForceFFB"
 SHOW_EVENT = "Local\\SC_GForce_FFB_Show"
@@ -78,24 +83,75 @@ def make_icon_image(color: str):
     return img
 
 
+def app_icon_image(size: int = 256):
+    """The text-free app icon as a PIL image (title bar / taskbar)."""
+    from PIL import Image
+    im = Image.open(WINDOW_ICON_PATH)
+    im.size = max(im.info.get("sizes", {(256, 256)}))
+    im.load()
+    return im.convert("RGBA").resize((size, size), Image.LANCZOS)
+
+
+def status_icon(state: str, size: int = 64):
+    """Tray indicator: the app icon with the ship in green ('on' = connected to the game's
+    telemetry) or grey ('off' = waiting)."""
+    from PIL import Image
+    return Image.open(TRAY_ICONS[state]).convert("RGBA").resize((size, size), Image.LANCZOS)
+
+
+def set_window_icon(root):
+    """Title bar + taskbar icon. Tk's own .ico reader can't handle the PNG-compressed
+    256 px images in modern .ico files, so set it from images in memory (iconphoto) and
+    also hand Windows the .ico directly via LoadImage/WM_SETICON."""
+    from PIL import ImageTk
+    try:
+        root._icon_photos = [ImageTk.PhotoImage(app_icon_image(s)) for s in (16, 24, 32, 48, 64, 256)]
+        root.iconphoto(True, *root._icon_photos)
+    except Exception:
+        pass
+    try:
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80
+        root.update_idletasks()
+        hwnd = int(root.wm_frame(), 16)                      # the real top-level window
+        big = user32.LoadImageW(None, str(WINDOW_ICON_PATH), IMAGE_ICON,
+                                user32.GetSystemMetrics(11), user32.GetSystemMetrics(12), LR_LOADFROMFILE)
+        small = user32.LoadImageW(None, str(WINDOW_ICON_PATH), IMAGE_ICON,
+                                  user32.GetSystemMetrics(49), user32.GetSystemMetrics(50), LR_LOADFROMFILE)
+        if big:
+            user32.SendMessageW(hwnd, WM_SETICON, 1, big)
+        if small:
+            user32.SendMessageW(hwnd, WM_SETICON, 0, small)
+    except Exception:
+        pass
+
+
 class Tray:
-    """pystray icon on its own thread; menu clicks are posted to the GUI queue."""
+    """pystray icon on its own thread; menu clicks are posted to the GUI queue.
+    Shows the app icon in green when connected to the game's telemetry, greyed out when
+    waiting."""
 
     def __init__(self, post):
         import pystray
         self._pystray = pystray
-        self._color = None
+        self._state = "off"
+        self._images = {s: status_icon(s) for s in ("on", "off")}
         menu = pystray.Menu(
             pystray.MenuItem("Show", lambda: post("show"), default=True),
             pystray.MenuItem("Quit", lambda: post("quit")),
         )
-        self.icon = pystray.Icon("sc_gforce_ffb", make_icon_image(GREY), APP_NAME, menu)
+        self.icon = pystray.Icon(APP_ID, self._images["off"], APP_NAME, menu)
         self.icon.run_detached()
 
     def update(self, color: str, tooltip: str):
-        if color != self._color:
-            self._color = color
-            self.icon.icon = make_icon_image(color)
+        state = "on" if color in (GREEN, AMBER) else "off"   # connected vs waiting
+        if state != self._state:
+            self._state = state
+            self.icon.icon = self._images[state]
         self.icon.title = tooltip[:127]
 
     def stop(self):
@@ -145,9 +201,7 @@ class App:
         r = self.root
         r.title(APP_NAME)
         r.resizable(False, False)
-        from PIL import ImageTk
-        self._icon = ImageTk.PhotoImage(make_icon_image(GREEN))
-        r.iconphoto(True, self._icon)
+        set_window_icon(r)   # title bar + taskbar
         outer = ttk.Frame(r, padding=10)
         outer.grid(sticky="nsew")
         f = ttk.LabelFrame(outer, text=" Monitor ", padding=8)
@@ -472,6 +526,10 @@ def _signal_existing_instance() -> bool:
 def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+    try:   # group the taskbar button under this app's own icon, even when run via pythonw
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):
         pass
 

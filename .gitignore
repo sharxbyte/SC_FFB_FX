@@ -4,9 +4,13 @@ __pycache__/
 config.json
 schema_cache/
 *.bin
-schema_cache/
 build/
 dist/
 *.build/
 *.dist/
 *.onefile-build/
+# downloaded/extracted release packages
+SC_FFB_FX-*-windows-exe/
+star-citizen-gforce-ffb-*-windows-exe/
+*-windows-exe.zip
+*-python.zip

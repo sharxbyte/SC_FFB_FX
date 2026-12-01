@@ -1,4 +1,4 @@
-﻿# SC FFB FX
+# SC FFB FX
 
 Extra force feedback for **Star Citizen**, driven by the game's own local telemetry
 stream (added in 4.10.3 and 5.0). It runs in the background with a small tray GUI.
@@ -146,12 +146,12 @@ almost certainly will.
 
 ## Install
 
-**Option A, the EXE:** download `SC_FFB_FX-1.1-windows-exe.zip` from the release, unzip it
+**Option A, the EXE:** download `SC_FFB_FX-1.1.1-windows-exe.zip` from the release, unzip it
 anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
 `ThisIsNotMalware.txt`.
 
 **Option B, Python (3.10+):**
-1. Download `SC_FFB_FX-1.1-python.zip` and unzip it.
+1. Download `SC_FFB_FX-1.1.1-python.zip` and unzip it.
 2. `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`).
 3. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for
    the console version.
@@ -276,6 +276,10 @@ python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-int
   --include-module=sc_schema --include-module=ffb_effects --include-module=ffb_hid ^
   --include-module=sc_telemetry --include-module=haptics_out --include-module=serial ^
   --include-data-files=assets/made_by_the_community.png=assets/made_by_the_community.png ^
+  --include-data-files=assets/sc_ffb_fx.ico=assets/sc_ffb_fx.ico --windows-icon-from-ico=assets/sc_ffb_fx.ico ^
+  --include-data-files=assets/app_window.ico=assets/app_window.ico ^
+  --include-data-files=assets/tray_connected.png=assets/tray_connected.png ^
+  --include-data-files=assets/tray_waiting.png=assets/tray_waiting.png ^
   --assume-yes-for-downloads --output-filename=SC_FFB_FX.exe gui.pyw
 ```
 

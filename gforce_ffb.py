@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 # Where config.json / schema_cache live: next to the script, or next to the .exe when
 # compiled with Nuitka (a one-file exe runs from a temp folder that's deleted on exit).
