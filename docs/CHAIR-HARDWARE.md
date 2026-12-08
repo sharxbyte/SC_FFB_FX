@@ -14,30 +14,53 @@ protocol, the safety layers in the app) is in [DESIGN.md](DESIGN.md) §4.
 
 ## The chair this was designed for
 
-A home-built chair, not a kit:
+A home-built chair, not a kit. From the floor up:
 
-- **Seat:** a salvaged car seat (a Mazda Miata driver's seat), still on its own fore/aft
-  slide.
-- **Pivot:** a vehicle **universal joint**. Its cross gives both axes, pitch and roll,
-  through one shared centre point.
-- **Bearings:** hand-forged bearing blocks.
-- **Frame:** hand-welded steel, plus aluminium extrusion. Both are used for the fixed base
-  and the moving, articulating parts.
-- **Motors:** two 12 V wiper motors, one per axis.
+1. **Base frame (welded steel, fixed).** The base is 3.5" angle iron, flange out, with
+   chamfered corners. Uprights of 1" angle iron rise from it, and two more 1" angle iron
+   cross beams bridge the two sides at the top, spaced the chair's width apart.
+2. **Slide rails (aluminium extrusion, fixed).** On top of the cross beams, two pieces
+   of 1" aluminium extrusion per side, at 90° to the beams, form a rectangle. The longer
+   piece spans the gap between the beams. The shorter one is a spacer, there so the seat
+   slide can be mounted.
+3. **Seat slide (salvaged).** The slide from a Mazda Miata driver's seat. Holes drilled
+   in its base bolt it to the extrusion with T-nuts and bolts. It's mounted to the
+   frame, **not** under the seat.
+4. **Gimbal (welded, sliding).** The welded gimbal assembly sits on the slide. It
+   pivots on a vehicle **universal joint** in hand-forged bearing blocks. The joint's
+   cross gives both axes, pitch and roll, through one shared centre point.
+5. **Motors.** Two 12 V wiper motors, one per axis. They're mounted through the
+   aluminium extrusion, with bolts where needed.
+6. **Seat sub-frame (aluminium extrusion, tilting).** The Miata seat sits on its own
+   extrusion frame, which also carries the **joystick mounts**. That frame is bolted to
+   the top of the gimbal.
+
+So the slide moves the **whole gimbal, seat and sticks as one unit**. That lets the
+chair roll back out of a wrap-around desk or simpit, and the balance doesn't change
+when it does. The sticks tilt with the seat, so they stay where your hands are at any
+chair angle.
+
+**Exact dimensions depend on your own seat, sticks, desk or simpit,** so they aren't
+given here. Fit the frame to your own hardware and furniture.
 
 What that means for the rest of this guide:
 
 - **One pivot point.** Both axes turn about the U-joint's centre. So that centre is the
-  point to balance the seat and pilot around (see
+  point to balance the seat, the stick mounts and the pilot around (see
   [Balance the seat](#mechanical-balance-the-seat)).
 - **Each angle sensor reads one hinge of the cross.** One hinge is between the cross and
   the base yoke; the other is between the cross and the seat yoke. See
   [Angle sensors](#angle-hw-484-one-per-axis).
-- **The seat slide moves the centre of gravity.** Moving the seat fore or aft changes
-  the balance on the pitch axis, so check the balance after every slide adjustment. Make
-  sure the slide's latch is fully engaged before the chair moves.
+- **Lock the slide before arming.** An unlatched slide lets the whole gimbal shift fore
+  and aft under motion. Don't slide the chair in or out while it's armed.
+- **Every cable needs a service loop for the slide** as well as for the tilt: motor and
+  sensor wires, stick USB cables, transducer and vibration-motor leads. A cable pulled
+  tight at full travel can pull a connector or snag the slide.
 - **The U-joint has its own end of travel,** where the yokes meet the cross. The hard
   stops must sit well inside it, so the joint itself is never the stop.
+- **Check the desk clearance at full tilt.** The sticks and the seat sweep further than
+  they look when the chair tilts. Check that nothing hits the desk or simpit at the
+  hard stops, with the slide pushed fully in.
 - **Steel and aluminium are bolted, not welded,** where they meet. Motor reversals and
   transducer vibration loosen bolts over time, so use nylock nuts or thread locker on
   every moving joint, and check them now and then.
@@ -332,13 +355,15 @@ An unbalanced chair makes one direction sluggish and the other overshoot.
 
 With a U-joint pivot, both axes balance around the joint's centre:
 
-- **Pitch:** set the seat slide where you'll sit, then sit in the chair with the motors
-  disconnected or switched off. It should tip slowly or stay put, not fall to one end.
-  Move the slide, or add weight low on the front or back of the frame, until it does.
-  Recheck whenever the slide moves or someone of a different size sits in it.
-- **Roll:** a car seat is close to symmetrical, but the slide's latch, the motor, the
-  amp and the vibration motor may not be. Mount the heavy parts on the centreline, or
-  balance them side to side.
+- **Pitch:** sit in the chair with the motors disconnected or switched off. It should
+  tip slowly or stay put, not fall to one end. If it falls, move the seat on its
+  sub-frame (the extrusion's slots make that easy), or add weight low on the front or
+  back, until it doesn't. The sticks are part of the tilting load, so balance with them
+  mounted. Recheck when someone of a different size sits in it. The slide doesn't
+  affect balance, because it moves the pivot along with the seat.
+- **Roll:** a car seat is close to symmetrical, but the stick mounts, the amp and the
+  vibration motor may not be. Mount the heavy parts on the centreline, or balance them
+  side to side.
 - **Height:** the closer the combined centre of gravity is to the joint's height, the
   less the motors work at large angles. Too far above the joint, the chair tries to tip
   over at the ends of travel. Too far below, it swings back toward centre like a
