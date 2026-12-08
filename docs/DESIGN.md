@@ -167,6 +167,8 @@ The app sends **normalised targets**, and the firmware owns the motor-specific p
 Parts, wiring, the Nano pin plan, sensor mounting and the firmware's fault checks are in
 **[CHAIR-HARDWARE.md](CHAIR-HARDWARE.md)**. In short:
 
+- a salvaged Mazda Miata driver's seat on its slide, pivoting on a vehicle U-joint in
+  hand-forged bearing blocks, with a welded steel and aluminium extrusion frame;
 - 2× 12 V wiper motors;
 - 2× BTS7960 drivers;
 - an Arduino Nano;

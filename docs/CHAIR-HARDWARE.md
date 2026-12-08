@@ -12,6 +12,42 @@ protocol, the safety layers in the app) is in [DESIGN.md](DESIGN.md) §4.
 
 ---
 
+## The chair this was designed for
+
+A home-built chair, not a kit:
+
+- **Seat:** a salvaged car seat (a Mazda Miata driver's seat), still on its own fore/aft
+  slide.
+- **Pivot:** a vehicle **universal joint**. Its cross gives both axes, pitch and roll,
+  through one shared centre point.
+- **Bearings:** hand-forged bearing blocks.
+- **Frame:** hand-welded steel, plus aluminium extrusion. Both are used for the fixed base
+  and the moving, articulating parts.
+- **Motors:** two 12 V wiper motors, one per axis.
+
+What that means for the rest of this guide:
+
+- **One pivot point.** Both axes turn about the U-joint's centre. So that centre is the
+  point to balance the seat and pilot around (see
+  [Balance the seat](#mechanical-balance-the-seat)).
+- **Each angle sensor reads one hinge of the cross.** One hinge is between the cross and
+  the base yoke; the other is between the cross and the seat yoke. See
+  [Angle sensors](#angle-hw-484-one-per-axis).
+- **The seat slide moves the centre of gravity.** Moving the seat fore or aft changes
+  the balance on the pitch axis, so check the balance after every slide adjustment. Make
+  sure the slide's latch is fully engaged before the chair moves.
+- **The U-joint has its own end of travel,** where the yokes meet the cross. The hard
+  stops must sit well inside it, so the joint itself is never the stop.
+- **Steel and aluminium are bolted, not welded,** where they meet. Motor reversals and
+  transducer vibration loosen bolts over time, so use nylock nuts or thread locker on
+  every moving joint, and check them now and then.
+- **Forged bearing blocks may have some play.** The angle sensors sit at the pivot (not
+  on the motors), so linkage play doesn't fool them. Play in the bearings themselves can
+  still make an axis knock when it reverses. If the firmware's tuning shows chatter
+  around centre, check the bearings before raising gains.
+
+---
+
 ## Parts
 
 | Part | Qty | Notes |
@@ -239,8 +275,12 @@ The pot on the board only sets the `DO` comparator threshold, so leave it alone.
   including the hard stops.** If it reaches the ends (about 0.8 V or 4.2 V), the magnets
   are too close and the sensor saturates. The chair would then lose its position near
   the ends.
-- **The roll sensor rides on the pitch frame**, so it measures roll only and isn't
-  affected by pitch.
+- **On a U-joint pivot, give each hinge of the cross its own sensor.** Fix one sensor
+  to the base yoke, with its magnets on the cross: that reads the first axis. Fix the
+  other to the seat yoke, with its magnets on the cross's other arm: that reads the
+  second. Each sensor then measures only its own hinge, whatever the other axis is doing.
+  The second hinge tilts with the first, so route its wires with enough slack for the
+  full travel of both axes.
 - Keep sensors and their wires at least 10 cm from the wiper motors, the vibration motor
   and the pucks (all contain strong magnets), and from the 12 V and speaker leads. Use
   twisted pairs for `AO`/`GND`.
@@ -289,6 +329,20 @@ centre of gravity of seat and pilot sits close to both pivot axes.**
 A balanced chair means the motors only accelerate and decelerate the seat. They don't
 hold your weight up, which keeps current, heat and wear low and makes the motion crisp.
 An unbalanced chair makes one direction sluggish and the other overshoot.
+
+With a U-joint pivot, both axes balance around the joint's centre:
+
+- **Pitch:** set the seat slide where you'll sit, then sit in the chair with the motors
+  disconnected or switched off. It should tip slowly or stay put, not fall to one end.
+  Move the slide, or add weight low on the front or back of the frame, until it does.
+  Recheck whenever the slide moves or someone of a different size sits in it.
+- **Roll:** a car seat is close to symmetrical, but the slide's latch, the motor, the
+  amp and the vibration motor may not be. Mount the heavy parts on the centreline, or
+  balance them side to side.
+- **Height:** the closer the combined centre of gravity is to the joint's height, the
+  less the motors work at large angles. Too far above the joint, the chair tries to tip
+  over at the ends of travel. Too far below, it swings back toward centre like a
+  pendulum.
 
 The hard stops stay as the final mechanical limit. The firmware's soft limits sit
 several degrees inside them, so the motors never drive into the stops in normal use.
