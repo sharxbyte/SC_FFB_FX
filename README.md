@@ -33,6 +33,8 @@ telemetry.
 
 > The G-force scaling on its own is also available as
 > [star-citizen-gforce-ffb](https://github.com/sharxbyte/star-citizen-gforce-ffb).
+> For other games, see [PC FFB HPTC FX](https://github.com/sharxbyte/PC-FFB-HPTC-FX),
+> which grew out of this project.
 
 ## Status: what this build does, now and on future patches
 
@@ -220,6 +222,26 @@ driver, or a bass-shaker amp. All outputs drop to zero if the stream stops.
 Outputs can be switched on, off or re-pointed in `config.json` while the program runs. The
 GUI's **Haptics out** line shows what's active.
 
+## Motion chair and per-output routing (planned)
+
+Designed, not built yet:
+
+- **A 2-axis motion chair** (pitch and roll) that tilts with your stick: pull back and
+  it tilts back, push forward and it tilts forward, roll and it tilts left or right.
+  G-force deepens the lean. Seat transducers and a vibration motor share the stick
+  effects.
+- **Per-output routing:** each effect gets its own on/off and gain for each output
+  (sticks, chair transducers, vibration motor, gimbal, SimHub, Arduino).
+- **Everything can be switched off,** and anything not fitted or not sent by the game
+  shows as greyed out instead of causing errors.
+- **Safety first:** a hardware e-stop, firmware limits and a watchdog, arming in the GUI
+  each session, and a dry-run visualiser for tuning before any motor moves.
+- **One 12 V 10 A supply runs it all.** The chair's controller keeps the total draw
+  under 10 A, and after a trip it recovers by itself with a lower, saved current cap.
+
+The plan is in [docs/DESIGN.md](docs/DESIGN.md), and parts, wiring and the power budget
+are in [docs/CHAIR-HARDWARE.md](docs/CHAIR-HARDWARE.md).
+
 ## The GUI
 
 - **Monitor column:** telemetry port, stream status, ship, G-force bar, FFB gain, devices.
@@ -261,6 +283,7 @@ The GUI saves toggles and intensities. Defaults were tuned in play:
 | `python gforce_ffb.py --setup` | Only enables Star Citizen telemetry. |
 | `python sc_schema.py <StarCitizen.exe>` | Prints the telemetry labels a game build provides. |
 | `python ffb_effects.py --play` | Hardware test: four direction kicks and a shake. |
+| `python tools/replay_sc.py DIR OUT.json REC.bin…` | Replays recordings through the code in `DIR` on a simulated clock and saves every frame's stick gain and effect levels. `--compare A.json B.json` checks that a code change didn't alter any effect. Run it from outside the code tree. |
 
 Recordings (`*.bin`) contain raw game telemetry, including your in-game balance and ship
 names. Don't share them publicly.
