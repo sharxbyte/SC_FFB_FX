@@ -29,8 +29,9 @@ A home-built chair, not a kit. From the floor up:
 4. **Gimbal (welded, sliding).** The welded gimbal assembly sits on the slide. It
    pivots on a vehicle **universal joint** in hand-forged bearing blocks. The joint's
    cross gives both axes, pitch and roll, through one shared centre point.
-5. **Motors.** Two 12 V wiper motors, one per axis. They're mounted through the
-   aluminium extrusion, with bolts where needed.
+5. **Motors (sliding).** Two 12 V wiper motors, one per axis, bolted to the gimbal
+   frame through aluminium extrusion. They have to ride on the gimbal, because the
+   linkages that drive it must slide with it.
 6. **Seat sub-frame (aluminium extrusion, tilting).** The Miata seat sits on its own
    extrusion frame, which also carries the **joystick mounts**. That frame is bolted to
    the top of the gimbal.
@@ -53,9 +54,16 @@ What that means for the rest of this guide:
   [Angle sensors](#angle-hw-484-one-per-axis).
 - **Lock the slide before arming.** An unlatched slide lets the whole gimbal shift fore
   and aft under motion. Don't slide the chair in or out while it's armed.
-- **Every cable needs a service loop for the slide** as well as for the tilt: motor and
-  sensor wires, stick USB cables, transducer and vibration-motor leads. A cable pulled
-  tight at full travel can pull a connector or snag the slide.
+- **Secure every cable and wire.** Motor and sensor wires, stick USB cables, and the
+  transducer and vibration-motor leads all get fixed along the frame with cable mounts,
+  zip ties and sleeving. Nothing hangs loose where the gimbal, linkages or slide could
+  tangle, snag, catch or shear it.
+  - Leave a service loop wherever a cable crosses a moving joint: the tilt, and the
+    slide between the fixed base and the sliding gimbal.
+  - Fix the cable firmly on both sides of each loop, so the loop is the only part that
+    moves.
+  - Move the chair through full tilt and full slide by hand, before power-on, and watch
+    every loop.
 - **The U-joint has its own end of travel,** where the yokes meet the cross. The hard
   stops must sit well inside it, so the joint itself is never the stop.
 - **Check the desk clearance at full tilt.** The sticks and the seat sweep further than
