@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 # Where config.json / schema_cache live: next to the script, or next to the .exe when
 # compiled with Nuitka (a one-file exe runs from a temp folder that's deleted on exit).
@@ -38,6 +38,9 @@ APP_DIR = (Path(sys.argv[0]).resolve().parent if "__compiled__" in globals()
 
 DEFAULTS = {
     "telemetry_address": "127.0.0.1:2942",
+    # 5.0+: the telemetry passphrase. Empty = use the one the game saved in its profile
+    # (Options > Game Telemetry in game shows it).
+    "telemetry_passphrase": "",
     # Device selection. Empty include = every HID PID force feedback device found
     # (virtual devices like vJoy are skipped). Patterns are "VID:PID" or "VID", hex,
     # e.g. ["045E:001B"] for SideWinder FFB2 only.
@@ -255,6 +258,21 @@ def ensure_telemetry_env_var() -> bool:
     ctypes.windll.user32.SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment",
                                              SMTO_ABORTIFHUNG, 2000, None)
     return True
+
+
+def telemetry_passphrase(cfg: dict) -> tuple[str | None, str]:
+    """(passphrase, where it came from) for the telemetry connection."""
+    typed = str(cfg.get("telemetry_passphrase") or "").strip()
+    if typed:
+        return typed, "typed"
+    import sc_schema
+    from sc_telemetry import profile_passphrase
+    exe = sc_schema.running_game_exe(find_sc_install_dirs(cfg["sc_install_dir"]))
+    if exe is None:
+        return None, "no game install found"
+    phrase = profile_passphrase(exe.parent.parent)
+    channel = exe.parent.parent.name
+    return (phrase, f"{channel} profile") if phrase else (None, f"none in the {channel} profile")
 
 
 def find_sc_install_dirs(configured: str = "") -> list[Path]:
@@ -516,7 +534,8 @@ class Scaler(threading.Thread):
             self.log(f"telemetry labels read from {exe.parent.parent.name} build")
             return schema
         client = TelemetryClient(cfg["telemetry_address"], on_raw=on_raw,
-                                 schema_provider=schema_provider)
+                                 schema_provider=schema_provider,
+                                 passphrase_provider=lambda: telemetry_passphrase(cfg))
         client.start()
 
         smoother = Smoother(cfg["attack_s"], cfg["release_s"], cfg["idle_gain"])
@@ -596,6 +615,7 @@ class Scaler(threading.Thread):
 
                 self.status = {"connected": snap["connected"], "g": snap["g"], "gmax": snap["gmax"],
                                "vehicle": snap["vehicle"], "error": snap["error"],
+                               "passphrase_source": client.passphrase_source,
                                "gain": gain, "target": target,
                                "devices": [d.product for d in devices.devices], "port_open": is_open,
                                "effect_devices": len(effects.players),
@@ -648,8 +668,13 @@ def analyze_recording(path: Path):
 def status_line(st: dict, show_devices: bool = True) -> str:
     if not st["connected"]:
         err = st["error"]
-        reason = "game not running / telemetry not enabled" if (err is None or "UNAVAILABLE" in err) \
-            else err
+        from sc_telemetry import passphrase_error
+        if passphrase_error(err):
+            reason = "wrong or missing telemetry passphrase"
+        elif err is None or "UNAVAILABLE" in err:
+            reason = "game not running / telemetry not enabled"
+        else:
+            reason = err
         s = f"telemetry: waiting ({reason[:50]})"
     elif st["g"] is None:
         s = f"telemetry: ok, no G meter ({short_ship_name(st['vehicle']) or 'not in a ship'})"
@@ -700,7 +725,8 @@ def main():
     if args.dump:
         from sc_telemetry import TelemetryClient, dump
         frames = []
-        client = TelemetryClient(cfg["telemetry_address"], on_raw=frames.append)
+        client = TelemetryClient(cfg["telemetry_address"], on_raw=frames.append,
+                                 passphrase_provider=lambda: telemetry_passphrase(cfg))
         client.start()
         print(f"waiting for frames from {cfg['telemetry_address']} ...")
         t0 = time.monotonic()

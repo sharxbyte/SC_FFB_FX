@@ -4,6 +4,10 @@ Star Citizen local telemetry client (gRPC, 127.0.0.1:2942).
 Service:  sc.game.telemetry.v1.GameTelemetryService/TelemetryStream
 Enable:   4.10.x LIVE  -> user env var  GRPC_CLIENT_SERVER_ENABLED=true
           5.0 PTU      -> user.cfg      server.game.telemetry.enabled=1
+Passphrase (5.0 LIVE): every call sends the gRPC header  authorization: Bearer <passphrase>.
+          The game's cvar server.game.telemetry.passphrase sets it; left empty, the game
+          makes one and saves it in the profile (attributes.xml, GameTelemetryPassphrase),
+          which profile_passphrase() reads. A wrong or missing one gives UNAUTHENTICATED.
 
 Field path for the G meter (from the schema embedded in StarCitizen.exe):
   TelemetryStreamResponse.vehicle(3).state(2).flight(8).instruments(3).g_meter(4)
@@ -18,11 +22,35 @@ from __future__ import annotations
 import struct
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 import grpc
 
 METHOD = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
+PASSPHRASE_MAX = 128
+
+
+def profile_passphrase(channel_dir) -> str | None:
+    """The telemetry passphrase the game made and saved in its profile, from a channel
+    folder (e.g. .../StarCitizen/LIVE). The most recently saved profile wins."""
+    from pathlib import Path
+    best = None
+    for f in Path(channel_dir).glob("USER/Client/*/Profiles/*/attributes.xml"):
+        try:
+            t = f.stat().st_mtime
+            for a in ET.parse(f).getroot().iter("Attr"):
+                if a.get("name") == "GameTelemetryPassphrase" and (a.get("value") or "").strip():
+                    if best is None or t > best[0]:
+                        best = (t, a.get("value").strip())
+        except (OSError, ET.ParseError):
+            continue
+    return best[1] if best else None
+
+
+def passphrase_error(err: str | None) -> bool:
+    """Does a connection error mean the passphrase is wrong or missing?"""
+    return bool(err) and ("UNAUTHENTICATED" in err or "passphrase" in err.lower())
 
 # Field numbers
 F_RESP_HEADER, F_RESP_VEHICLE, F_RESP_FFB = 1, 3, 7
@@ -257,9 +285,14 @@ class TelemetryState:
 
 
 class TelemetryClient(threading.Thread):
-    def __init__(self, address: str = "127.0.0.1:2942", on_raw=None, schema_provider=None):
+    def __init__(self, address: str = "127.0.0.1:2942", on_raw=None, schema_provider=None,
+                 passphrase_provider=None):
         super().__init__(daemon=True, name="sc-telemetry")
         self.address = address
+        # Optional callable returning (passphrase or None, where it came from); asked again
+        # on every connection attempt, so a new passphrase is picked up without a restart.
+        self.passphrase_provider = passphrase_provider
+        self.passphrase_source = ""
         self.state = TelemetryState()
         self.on_raw = on_raw            # optional callback(bytes) for debugging
         # Optional callable returning the running game's Schema; applied on every new
@@ -286,9 +319,14 @@ class TelemetryClient(threading.Thread):
         backoff = 1.0
         while not self._halt.is_set():
             try:
+                metadata = None
+                if self.passphrase_provider:
+                    phrase, self.passphrase_source = self.passphrase_provider()
+                    if phrase:
+                        metadata = (("authorization", f"Bearer {phrase}"),)
                 with grpc.insecure_channel(self.address) as ch:
                     rpc = ch.unary_stream(METHOD)   # no (de)serializers -> raw bytes
-                    self._call = rpc(b"", wait_for_ready=False)
+                    self._call = rpc(b"", metadata=metadata, wait_for_ready=False)
                     for raw in self._call:
                         if not self.state.connected:
                             self._load_schema()
@@ -299,6 +337,8 @@ class TelemetryClient(threading.Thread):
                         self._handle(raw)
                         if self._halt.is_set():
                             break
+                with self.state.lock:              # the game ended the stream (e.g. a new passphrase)
+                    self.state.connected = False
             except grpc.RpcError as e:
                 code = e.code() if hasattr(e, "code") else None
                 msg = f"{code.name if code else 'RpcError'}: {e.details() if hasattr(e, 'details') else e}"
@@ -311,7 +351,8 @@ class TelemetryClient(threading.Thread):
                     self.state.last_error = f"{type(e).__name__}: {e}"
             if self._halt.wait(backoff):
                 break
-            backoff = min(backoff * 2, 10.0)
+            # A wrong passphrase is usually fixed by hand: keep checking every 2 s for it.
+            backoff = 2.0 if passphrase_error(self.state.last_error) else min(backoff * 2, 10.0)
 
     def _handle(self, raw: bytes):
         if self.on_raw:

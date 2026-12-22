@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import gforce_ffb as core  # noqa: E402
+from sc_telemetry import passphrase_error  # noqa: E402
 
 APP_NAME = "SC FFB FX"
 CONFIG_PATH = core.APP_DIR / "config.json"   # next to the .exe when compiled
@@ -225,35 +226,37 @@ class App:
 
         row(0, f"Telemetry port {port}")
         self.port_w = dot_label(0)
-        row(1, "Stream")
-        self.stream_w = dot_label(1)
-        row(2, "Ship")
+        row(1, "Passphrase")
+        self._build_passphrase(f, 1)
+        row(2, "Stream")
+        self.stream_w = dot_label(2)
+        row(3, "Ship")
         self.ship_lbl = ttk.Label(f, text="-")
-        self.ship_lbl.grid(row=2, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        self.ship_lbl.grid(row=3, column=1, columnspan=2, sticky="w", padx=(12, 0))
 
-        row(3, "G-force")
+        row(4, "G-force")
         self.g_bar = Bar(f)
-        self.g_bar.grid(row=3, column=1, sticky="w", padx=(12, 0))
+        self.g_bar.grid(row=4, column=1, sticky="w", padx=(12, 0))
         self.g_lbl = ttk.Label(f, text="-", width=14, font=("Segoe UI", 10, "bold"))
-        self.g_lbl.grid(row=3, column=2, sticky="w", padx=(8, 0))
+        self.g_lbl.grid(row=4, column=2, sticky="w", padx=(8, 0))
 
-        row(4, "FFB gain")
+        row(5, "FFB gain")
         self.gain_bar = Bar(f)
-        self.gain_bar.grid(row=4, column=1, sticky="w", padx=(12, 0))
+        self.gain_bar.grid(row=5, column=1, sticky="w", padx=(12, 0))
         self.gain_lbl = ttk.Label(f, text="-", width=14)
-        self.gain_lbl.grid(row=4, column=2, sticky="w", padx=(8, 0))
+        self.gain_lbl.grid(row=5, column=2, sticky="w", padx=(8, 0))
 
-        row(5, "Devices")
+        row(6, "Devices")
         self.dev_lbl = ttk.Label(f, text="-", wraplength=330)
-        self.dev_lbl.grid(row=5, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        self.dev_lbl.grid(row=6, column=1, columnspan=2, sticky="w", padx=(12, 0))
 
-        row(6, "Haptics out")
+        row(7, "Haptics out")
         self.hap_lbl = ttk.Label(f, text="-", wraplength=330)
-        self.hap_lbl.grid(row=6, column=1, columnspan=2, sticky="w", padx=(12, 0))
-        f.rowconfigure(7, weight=1)
+        self.hap_lbl.grid(row=7, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        f.rowconfigure(8, weight=1)
         self._logo = self._load_logo(255)
         if self._logo:   # fills the empty space under the monitor rows
-            tk.Label(f, image=self._logo, borderwidth=0).grid(row=7, column=0, columnspan=3,
+            tk.Label(f, image=self._logo, borderwidth=0).grid(row=8, column=0, columnspan=3,
                                                               padx=6, pady=(6, 0))
 
         f = ttk.Frame(outer)     # bottom area spans both columns
@@ -280,6 +283,35 @@ class App:
 
         self.log_lbl = ttk.Label(f, text="", foreground=GREY, wraplength=640)
         self.log_lbl.grid(row=9, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    def _build_passphrase(self, f, r):
+        """Star Citizen 5.0+ telemetry passphrase. Empty = the one the game saved in its
+        profile; type one here only if that isn't found or is out of date."""
+        fr = ttk.Frame(f)
+        fr.grid(row=r, column=1, columnspan=2, sticky="w", padx=(12, 0), pady=2)
+        self.v_phrase = tk.StringVar(value=self.cfg.get("telemetry_passphrase", ""))
+        self.v_phrase_show = tk.BooleanVar(value=False)
+        ent = ttk.Entry(fr, textvariable=self.v_phrase, width=22, show="\u2022")
+        ent.pack(side="left")
+        ent.bind("<Return>", lambda e: self.on_passphrase())
+        ent.bind("<FocusOut>", lambda e: self.on_passphrase())
+        ttk.Checkbutton(fr, text="Show", variable=self.v_phrase_show,
+                        command=lambda: ent.configure(show="" if self.v_phrase_show.get() else "\u2022")
+                        ).pack(side="left", padx=(6, 0))
+        self.phrase_lbl = ttk.Label(fr, text="", foreground=GREY)
+        self.phrase_lbl.pack(side="left", padx=(6, 0))
+
+    def on_passphrase(self):
+        phrase = self.v_phrase.get().strip()
+        if phrase == self.cfg.get("telemetry_passphrase", ""):
+            return
+        if len(phrase) > 128 or any(not (32 <= ord(c) < 127) for c in phrase):
+            self.set_log("Passphrase not saved: use up to 128 printable ASCII characters.")
+            return
+        self.cfg["telemetry_passphrase"] = phrase
+        core.save_config(CONFIG_PATH, {"telemetry_passphrase": phrase})
+        self.set_log("Passphrase saved; used on the next connection attempt." if phrase
+                     else "Passphrase cleared: using the one saved in the game's profile.")
 
     @staticmethod
     def _load_logo(size: int):
@@ -381,11 +413,15 @@ class App:
         c.itemconfigure(dot, fill=GREEN if st["port_open"] else RED)
         lbl.configure(text="Open" if st["port_open"] else "Closed (game not running or telemetry off)")
 
+        src = st.get("passphrase_source", "")
+        self.phrase_lbl.configure(text=("" if src == "typed" else f"auto: {src}") if src else "auto")
         c, dot, lbl = self.stream_w
         if st["connected"] and st["g"] is not None:
             color, text = GREEN, "Receiving G data"
         elif st["connected"]:
             color, text = AMBER, "Connected, no G meter (not flying)"
+        elif passphrase_error(st["error"]):
+            color, text = RED, "Wrong or missing passphrase (see Options > Game Telemetry in game)"
         else:
             color, text = GREY, "Waiting"
         c.itemconfigure(dot, fill=color)

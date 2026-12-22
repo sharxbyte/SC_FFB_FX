@@ -148,12 +148,12 @@ almost certainly will.
 
 ## Install
 
-**Option A, the EXE:** download `SC_FFB_FX-1.1.1-windows-exe.zip` from the release, unzip it
+**Option A, the EXE:** download `SC_FFB_FX-1.1.2-windows-exe.zip` from the release, unzip it
 anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
 `ThisIsNotMalware.txt`.
 
 **Option B, Python (3.10+):**
-1. Download `SC_FFB_FX-1.1.1-python.zip` and unzip it.
+1. Download `SC_FFB_FX-1.1.2-python.zip` and unzip it.
 2. `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`).
 3. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for
    the console version.
@@ -167,6 +167,15 @@ anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
 
 Then **fully** quit Star Citizen *and* the RSI Launcher (tray icon → **Quit**) and start
 them again. You only need to do this once.
+
+**Passphrase (5.0 LIVE and later):** the game only streams telemetry to programs that send
+its telemetry passphrase. The game makes one the first time telemetry is on and saves it
+in your profile, and the program reads it from there, so usually there's nothing to do.
+If the GUI's Stream row says **Wrong or missing passphrase**, open **Options → Game
+Telemetry** in game, copy the passphrase, and paste it into the **Passphrase** box in the
+Monitor column. Clear the box to go back to reading it from the profile. Pressing
+**Regenerate** in game changes it, so paste the new one too if the profile copy isn't
+updated yet.
 
 **Star Citizen must be able to see your FFB device**, because the G-force scaling scales
 the game's own effects. If HidHide hides the device from the game, there's nothing to scale.
@@ -244,7 +253,8 @@ are in [docs/CHAIR-HARDWARE.md](docs/CHAIR-HARDWARE.md).
 
 ## The GUI
 
-- **Monitor column:** telemetry port, stream status, ship, G-force bar, FFB gain, devices.
+- **Monitor column:** telemetry port, passphrase (5.0+, blank = read from the game's profile),
+  stream status, ship, G-force bar, FFB gain, devices.
 - **Effects column:** a toggle per effect. Turning one on shows its **intensity slider** and
   a **Test** button. Below that: what the game reports, guns vs missiles mode, shields,
   hull, and the last effect played.
@@ -270,6 +280,7 @@ The GUI saves toggles and intensities. Defaults were tuned in play:
 | `energy_shielded_mult` … `ballistic_unshielded_mult_max` | 0.33 / 1.1 / 1.12 / 1.15 | Energy vs ballistic multipliers. |
 | `effect_direction_offset_deg`, `effect_flip_x/y` | 180, false | Direction calibration. Use the shield **Test** button. |
 | `devices_include` / `devices_exclude` | `[]` | Device filter, as `"VID:PID"` patterns. |
+| `telemetry_passphrase` | `""` | 5.0+ telemetry passphrase. Empty = the one saved in the game's profile. |
 
 ## Commands
 
@@ -311,6 +322,9 @@ python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-int
 - **"telemetry: waiting":** the game isn't running, the launcher wasn't fully restarted, or
   the build has telemetry turned off (like 5.0 PTU 13284307). `Game.log` shows
   `Local services server is running on 127.0.0.1:2942` when it's on.
+- **"Wrong or missing passphrase" / `UNAUTHENTICATED`:** 5.0+ needs the telemetry
+  passphrase. Paste it from **Options → Game Telemetry** into the GUI's **Passphrase**
+  box, or into `telemetry_passphrase` in `config.json`.
 - **A stick plays nothing:** check the FFB2's power adapter first, then try
   `"effects_enable_actuators": true`.
 
