@@ -524,6 +524,10 @@ class EffectEngine:
         from haptics_out import HapticBus
         self.bus = HapticBus()                    # live levels for external haptics
         self._holds: dict[str, dict[str, int]] = {}   # generic held shakes by name
+        # Set from gamepad.LastUsed: while a gamepad is the controller in use the sticks
+        # get no effects, and the pad's own fire buttons count.
+        self.sticks_active = True
+        self.pad_buttons = frozenset               # callable -> the pad's pressed buttons
         self._hold_refresh: dict[str, float] = {}
 
     def gain_floor(self) -> float:
@@ -629,11 +633,15 @@ class EffectEngine:
         return max(0.0, min(1.0, s))
 
     def _kick(self, push_deg, strength, ms, fade=0.5, attack_ms=0):
+        if not self.sticks_active:
+            return
         mag = self._strength(strength, ms)
         for p in self.players.values():
             p.kick(self._dir(push_deg), mag, int(ms), fade, attack_ms)
 
     def _shake(self, push_deg, strength, period_ms, ms):
+        if not self.sticks_active:
+            return
         mag = self._strength(strength, ms)
         for p in self.players.values():
             p.shake(self._dir(push_deg), mag, int(period_ms), int(ms))
@@ -708,6 +716,8 @@ class EffectEngine:
         avg = (sum(weights) / len(weights)) if weights else self._gun_weight("_S4_", c)
         if now < self._test_fire_until:
             return float(n_all), avg
+        if self._pad_fire():
+            return float(n_all), avg
         groups = c["fire_groups"] or [{"device": "", "buttons": c["fire_buttons"], "weapons": "all"}]
         count = 0.0
         for path, w in self.watchers.items():
@@ -720,6 +730,9 @@ class EffectEngine:
                 count += n_all if n == "all" else min(int(n), n_all)
         count = min(count, n_all)                  # both triggers can't exceed the loadout
         return (count, avg) if count else (0.0, 0.0)
+
+    def _pad_fire(self) -> bool:
+        return bool(set(self.cfg.get("gamepad_fire_buttons", ())) & self.pad_buttons())
 
     def _fire_strength(self, count: float, avg_w: float) -> float:
         """Gun size matters a lot, gun count a little (tuned: 2 guns 17%, 4 guns 19% on a
@@ -742,6 +755,10 @@ class EffectEngine:
             return
         s = self._fire_strength(count, avg_w)
         self.bus.hold("gunfire", s)
+        if not self.sticks_active:
+            if self._fire_blocks:
+                self._stop_fire()
+            return
         period = int(c["gunfire_shake_period_ms"])
         if self._fire_blocks:
             if abs(s - self._fire_s) > 0.01:          # trigger set changed: adjust in place
@@ -837,6 +854,7 @@ class EffectEngine:
 
     def _hold(self, key, active, s, period_ms, direction, label):
         """Generic held shake: start when active, follow strength, refresh, stop when not."""
+        active = active and self.sticks_active
         blocks = self._holds.setdefault(key, {})
         now = time.monotonic()
         if not active:
@@ -917,8 +935,9 @@ class EffectEngine:
         buttons = set(self.cfg["fire_buttons"])
         prev = getattr(self, "_prev_pressed", {})
         last = getattr(self, "_last_launch", {})
-        for path, w in self.watchers.items():
-            held = bool(buttons & w.pressed)
+        fire = {path: bool(buttons & w.pressed) for path, w in self.watchers.items()}
+        fire["gamepad"] = self._pad_fire()
+        for path, held in fire.items():
             if held and not prev.get(path) and now - last.get(path, 0.0) > 0.2:
                 last[path] = now
                 self.launch_missile()
@@ -1038,8 +1057,8 @@ class EffectEngine:
         - shields drop, hull doesn't                 -> energy (absorbed by the shield)
         - hull drops with shields depleted           -> whichever type was hitting just before
         Relative strength (B = a ballistic hit with shields up, sized by the drop):
-          energy, shields up     ~1/3 B, soft onset (less percussive)
-          energy, shields down   slightly harder than B
+          energy, shields up     ~1/3 B, mushy: slow onset, long fade
+          energy, shields down   slightly harder than B, between mushy and sharp
           ballistic, shields up  B, sharp
           ballistic, shields down 12-15% harder than B (more for bigger hits)"""
         c = self.cfg
@@ -1091,18 +1110,29 @@ class EffectEngine:
             self._impact_flip = not getattr(self, "_impact_flip", False)
             push = (45 if self._impact_flip else 225) + (now * 997) % 40 - 20
 
-        if kind == "ballistic":
-            self._kick(push, s, _lerp(35, 90, n), fade=0.6)                       # sharp
-            self.bus.pulse("hit_ballistic", s, _lerp(80, 200, n))
-        else:
-            self._kick(push, s, _lerp(60, 140, n), fade=0.8, attack_ms=int(_lerp(20, 40, n)))
-            self.bus.pulse("hit_energy", s, _lerp(120, 260, n))
-        self.bus.pulse("hit", s, _lerp(80, 220, n))
+        # Ballistic hits crack, energy absorbed by the shield is mushy, and energy on bare
+        # hull lands in between.
+        sharp = 1.0 if kind == "ballistic" else 0.0 if shielded else 0.5
+        self._hit_kick(push, s, n, sharp)
+        self.bus.pulse(f"hit_{kind}", s, self._hit_pulse_ms(n, sharp))
         names = FACE_NAMES.get(len(faces), [])
         where = ", ".join(names[i] if 0 <= i < len(names) else "shield" for i, _ in hits)
         self.last_event = (f"{kind} hit, shields {'up' if shielded else 'down'}"
                            f"{' (' + where + ')' if where else ''}: {s:.0%}")
         self.next_shield = now + 0.06
+
+    @staticmethod
+    def _hit_pulse_ms(n: float, sharp: float) -> float:
+        return _lerp(_lerp(160, 320, n), _lerp(80, 200, n), sharp)
+
+    def _hit_kick(self, push, s: float, n: float, sharp: float):
+        """One hit on the sticks and the bus. sharp 1 = an instant, short crack; 0 = a slow
+        swell that fades out. n = the hit's size, 0..1."""
+        soft = 1.0 - sharp
+        self._kick(push, s, _lerp(_lerp(35, 90, n), _lerp(90, 180, n), soft),
+                   fade=_lerp(0.6, 0.85, soft), attack_ms=int(_lerp(0, _lerp(30, 55, n), soft)))
+        self.bus.set_raw(hit_sharpness=sharp)
+        self.bus.pulse("hit", s, self._hit_pulse_ms(n, sharp))
 
     def _impact(self, n: float, intensity: float):
         """A single impact: one sharp jerk, sized to the hit (n = 0..1 of a full-scale hit).
@@ -1113,8 +1143,7 @@ class EffectEngine:
         self._impact_flip = not getattr(self, "_impact_flip", False)
         jitter = (time.monotonic() * 997) % 40 - 20          # vary the angle a little
         push = (45 if self._impact_flip else 225) + jitter    # diagonal: both axes move
-        self._kick(push, s, _lerp(35, 90, n), fade=0.6)
-        self.bus.pulse("hit", s, _lerp(80, 200, n))
+        self._hit_kick(push, s, n, 1.0)
 
     # ---- GUI test buttons ----
     def test(self, name: str):
@@ -1128,7 +1157,7 @@ class EffectEngine:
             pushes = [180, 270, 0, 90]
             i = self._test_face % 4
             self._test_face += 1
-            self._kick(pushes[i], c["shield_hit_intensity"] * 0.8, 120, fade=0.4)
+            self._hit_kick(pushes[i], c["shield_hit_intensity"] * 0.8, 0.5, 0.0)
             arrow = {0: "forward", 90: "right", 180: "back toward you", 270: "left"}[pushes[i]]
             self.last_event = f"test: hit on {faces[i]} shield -> stick pushed {arrow}"
         elif name == "missile":

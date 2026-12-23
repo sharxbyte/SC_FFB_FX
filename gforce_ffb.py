@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-__version__ = "1.1.2"
+__version__ = "1.2.0"
 
 # Where config.json / schema_cache live: next to the script, or next to the .exe when
 # compiled with Nuitka (a one-file exe runs from a temp folder that's deleted on exit).
@@ -194,6 +194,21 @@ DEFAULTS = {
     "haptic_serial_port": "COM3",
     "haptic_serial_baud": 115200,
     "haptic_output_hz": 60,
+    # ---- Gamepad rumble (gamepad.py): Switch Pro protocol and XInput pads ----
+    "gamepad_enabled": True,
+    "gamepad_strength": 1.0,
+    # Effects go only to the controller last used: sticks or gamepad. The sticks keep a
+    # steady gain meanwhile, so the game's centring spring still holds them.
+    "haptics_last_used_only": True,
+    # Buttons that fire (4.10.x has no gunfire telemetry; missile launches need them too).
+    # 1 B/A, 2 A/B, 3 Y/X, 4 X/Y (Switch/Xbox), 5 L, 6 R, 7 ZL/LT, 8 ZR/RT, 9 -, 10 +
+    "gamepad_fire_buttons": [8],
+    # Pads to drive as Switch Pro Controllers when they aren't recognised: ["VID:PID"].
+    "gamepad_switch_include": [],
+    # Show a Switch-protocol pad to games as an Xbox controller (virtual_pad.py), for games
+    # that ignore it, like Star Citizen. Needs the ViGEmBus driver.
+    "virtual_pad_enabled": False,
+    "virtual_pad_match_letters": False,   # False: the bottom button is A, as on an Xbox pad
 }
 
 LEGACY_KEYS = {"device_vid", "device_pid"}
@@ -489,6 +504,24 @@ class Scaler(threading.Thread):
         if self.is_alive():
             self.join(timeout)
 
+    @staticmethod
+    def _pad_levels(bus):
+        """The bus for the gamepad: everything but the steady G level, which would be a
+        constant buzz."""
+        def levels():
+            snap = bus.snapshot()
+            snap["gforce"] = 0.0
+            return snap
+        return levels
+
+    @staticmethod
+    def _stop_gamepad(*threads):
+        """Rumble first: it leaves the pad at rest while its handle is still good."""
+        for t in threads:
+            if t is not None and t.is_alive():
+                t.stop()
+                t.join(1.0)
+
     def request_test(self, name: str):
         """Thread-safe: play a test effect ('gunfire', 'shield', 'hull')."""
         self._tests.put(name)
@@ -550,6 +583,21 @@ class Scaler(threading.Thread):
         from haptics_out import HapticOutputs
         outputs = HapticOutputs(effects.bus, cfg, self.log)   # SimHub / Arduino / custom
         outputs.start()
+        from gamepad import LastUsed, RumbleOutput
+        from pilot_input import PilotInput
+        pilot = PilotInput(cfg, self.log)
+        last_used = LastUsed(cfg, pilot, self.log)
+        effects.pad_buttons = last_used.pad_buttons
+        from virtual_pad import VirtualPad
+        vpad = VirtualPad(cfg, pilot, last_used, self.log)
+        rumble = None
+        if self.write_devices:
+            last_used.start()
+            vpad.start()
+            rumble = RumbleOutput(last_used, self._pad_levels(effects.bus),
+                                  lambda: (cfg["gamepad_enabled"], cfg["gamepad_strength"]),
+                                  lambda: bool(devices.devices), self.log, vpad.game_rumble)
+            rumble.start()
         last_rescan = last_port = time.monotonic()
         is_open = port_open(cfg["telemetry_address"])
         prev = time.monotonic()
@@ -558,7 +606,8 @@ class Scaler(threading.Thread):
                 now = time.monotonic()
                 dt, prev = now - prev, now
                 snap = client.snapshot(cfg["stale_after_s"])
-                target = self.target_gain(snap)
+                effects.sticks_active = last_used.sticks_allowed()
+                target = self.target_gain(snap) if effects.sticks_active else cfg["idle_gain"]
                 smoother.attack, smoother.release = cfg["attack_s"], cfg["release_s"]
                 gain = smoother.step(target, dt)
                 if cfg["effects_boost_gain"]:
@@ -624,6 +673,8 @@ class Scaler(threading.Thread):
                                "last_event": effects.last_event,
                                "missile_mode": effects.missile_mode,
                                "firing": bool(effects._fire_blocks),
+                               "gamepad": dict(rumble.state) if rumble else {},
+                               "virtual_pad": dict(vpad.state),
                                "schema": client.schema_info}
                 self._halt.wait(1.0 / max(1, cfg["update_hz"]))
         finally:
@@ -631,6 +682,8 @@ class Scaler(threading.Thread):
             if rec:
                 rec.close()
             outputs.stop()
+            self._stop_gamepad(rumble, vpad, last_used)
+            pilot.close()
             effects.close()
             devices.close(restore_gain=cfg["idle_gain"])
 

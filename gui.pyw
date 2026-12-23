@@ -253,10 +253,14 @@ class App:
         row(7, "Haptics out")
         self.hap_lbl = ttk.Label(f, text="-", wraplength=330)
         self.hap_lbl.grid(row=7, column=1, columnspan=2, sticky="w", padx=(12, 0))
-        f.rowconfigure(8, weight=1)
+
+        row(8, "In use")
+        self.use_lbl = ttk.Label(f, text="-", wraplength=330)
+        self.use_lbl.grid(row=8, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        f.rowconfigure(9, weight=1)
         self._logo = self._load_logo(255)
         if self._logo:   # fills the empty space under the monitor rows
-            tk.Label(f, image=self._logo, borderwidth=0).grid(row=8, column=0, columnspan=3,
+            tk.Label(f, image=self._logo, borderwidth=0).grid(row=9, column=0, columnspan=3,
                                                               padx=6, pady=(6, 0))
 
         f = ttk.Frame(outer)     # bottom area spans both columns
@@ -267,6 +271,16 @@ class App:
         self.v_auto = tk.BooleanVar(value=autostart_enabled())
         opts = ttk.Frame(f)
         opts.grid(row=7, column=0, columnspan=3, sticky="w")
+        self.v_last_used = tk.BooleanVar(value=self.cfg["haptics_last_used_only"])
+        ttk.Checkbutton(opts, text="Effects only on the controller last used (sticks or gamepad)",
+                        variable=self.v_last_used, command=self.on_toggle_last_used).pack(anchor="w")
+        vp = ttk.Frame(opts)
+        vp.pack(anchor="w")
+        self.v_vpad = tk.BooleanVar(value=self.cfg["virtual_pad_enabled"])
+        ttk.Checkbutton(vp, text="Show my Switch-style gamepad to games as an Xbox controller",
+                        variable=self.v_vpad, command=self.on_toggle_vpad).pack(side="left")
+        self.vpad_lbl = ttk.Label(vp, text="", foreground=GREY)
+        self.vpad_lbl.pack(side="left", padx=(6, 0))
         ttk.Checkbutton(opts, text="Close to tray", variable=self.v_tray,
                         command=self.on_toggle_tray).pack(anchor="w")
         ttk.Checkbutton(opts, text="Run silently next time (start hidden in tray)",
@@ -332,7 +346,12 @@ class App:
         ("stick_shaker", "Stick shaker (5.0+)", False),
         ("shield_hit", "Shield hit jolt", True),
         ("hull_hit", "Hull hit shake", True),
+        ("gamepad", "Gamepad rumble", False),      # an output: overall strength
     ]
+
+    @staticmethod
+    def _amount_key(key):
+        return "gamepad_strength" if key == "gamepad" else f"{key}_intensity"
 
     def _build_effects(self, outer):
         fx = ttk.LabelFrame(outer, text=" Effects ", padding=8)
@@ -341,7 +360,7 @@ class App:
         r = 0
         for key, label, has_test in self.EFFECTS:
             on = tk.BooleanVar(value=self.cfg[f"{key}_enabled"])
-            amt = tk.DoubleVar(value=round(self.cfg[f"{key}_intensity"] * 100))
+            amt = tk.DoubleVar(value=round(self.cfg[self._amount_key(key)] * 100))
             # One line per effect: toggle | intensity slider | % | Test (slider hidden when off)
             ttk.Checkbutton(fx, text=label, variable=on,
                             command=lambda k=key: self.on_fx_toggle(k)).grid(row=r, column=0,
@@ -384,14 +403,14 @@ class App:
     def on_fx_slide(self, key, value):
         _, amt, pct, _ = self.fx_vars[key]
         pct.configure(text=f"{float(value):.0f}%")
-        self.cfg[f"{key}_intensity"] = round(float(value)) / 100   # live, engine reads cfg
+        self.cfg[self._amount_key(key)] = round(float(value)) / 100   # live, engine reads cfg
 
     def save_fx(self, key):
         on, amt, _, _ = self.fx_vars[key]
         self.cfg[f"{key}_enabled"] = on.get()
-        self.cfg[f"{key}_intensity"] = round(amt.get()) / 100
+        self.cfg[self._amount_key(key)] = round(amt.get()) / 100
         core.save_config(CONFIG_PATH, {f"{key}_enabled": self.cfg[f"{key}_enabled"],
-                                       f"{key}_intensity": self.cfg[f"{key}_intensity"]})
+                                       self._amount_key(key): self.cfg[self._amount_key(key)]})
 
     # ---- periodic update ----
     def tick(self):
@@ -464,6 +483,16 @@ class App:
         if self.cfg.get("haptic_serial_enabled"):
             outs.append(f"serial {self.cfg['haptic_serial_port']}")
         self.hap_lbl.configure(text=", ".join(outs) if outs else "off (enable in config)")
+        gp = st.get("gamepad") or {}
+        text_use = gp.get("in_use") or "nothing touched yet"
+        if gp.get("error"):
+            text_use += f" (gamepad: {gp['error']})"
+        elif gp.get("pad"):
+            text_use += f" (rumble: {gp['pad']})" if gp["pad"] != gp.get("in_use") else " (rumble on)"
+        self.use_lbl.configure(text=text_use)
+        vp = st.get("virtual_pad") or {}
+        self.vpad_lbl.configure(text=vp.get("error") or ("on" if vp.get("on") else
+                                "waiting for the gamepad" if self.cfg["virtual_pad_enabled"] else ""))
         sch = st.get("schema")
         if sch and sch.get("reports"):
             have = set(sch["reports"])
@@ -500,6 +529,14 @@ class App:
             self.root.withdraw()
         else:
             self.quit()
+
+    def on_toggle_last_used(self):
+        self.cfg["haptics_last_used_only"] = self.v_last_used.get()
+        core.save_config(CONFIG_PATH, {"haptics_last_used_only": self.cfg["haptics_last_used_only"]})
+
+    def on_toggle_vpad(self):
+        self.cfg["virtual_pad_enabled"] = self.v_vpad.get()
+        core.save_config(CONFIG_PATH, {"virtual_pad_enabled": self.cfg["virtual_pad_enabled"]})
 
     def on_toggle_tray(self):
         self.cfg["close_to_tray"] = self.v_tray.get()

@@ -94,8 +94,8 @@ fire is absorbed and drains shields first. Per update:
 
 | Damage | Feel (relative to a ballistic hit with shields up) |
 |---|---|
-| Energy, shields up | ~⅓ strength, soft onset |
-| Energy, shields down | slightly harder (1.1×) |
+| Energy, shields up | ~⅓ strength, mushy: slow onset, long fade |
+| Energy, shields down | slightly harder (1.1×), between mushy and sharp |
 | Ballistic, shields up | sharp, 1× |
 | Ballistic, shields down | 12–15% harder, more for bigger hits |
 
@@ -148,12 +148,12 @@ almost certainly will.
 
 ## Install
 
-**Option A, the EXE:** download `SC_FFB_FX-1.1.2-windows-exe.zip` from the release, unzip it
+**Option A, the EXE:** download `SC_FFB_FX-1.2.0-windows-exe.zip` from the release, unzip it
 anywhere, and run `SC_FFB_FX.exe`. `config.json` is created next to it. See
 `ThisIsNotMalware.txt`.
 
 **Option B, Python (3.10+):**
-1. Download `SC_FFB_FX-1.1.2-python.zip` and unzip it.
+1. Download `SC_FFB_FX-1.2.0-python.zip` and unzip it.
 2. `pip install -r requirements.txt` (`grpcio`, `pystray`, `pillow`).
 3. Run `run_gforce_ffb.bat` or double-click `gui.pyw`. Use `python gforce_ffb.py` for
    the console version.
@@ -198,6 +198,43 @@ the game's own effects. If HidHide hides the device from the game, there's nothi
 - **Missile size:** the game doesn't say which missile you fired, so set `missile_size`
   (default 2) to suit your loadout.
 
+## Gamepad rumble
+
+Gunfire, missiles, hits, crashes and the stick shaker also play on a gamepad. **Gamepad
+rumble** in the Effects column switches it and sets its strength.
+
+- **Supported:** Switch Pro Controllers and pads that use the same protocol (including
+  licensed and clone pads), over Bluetooth or USB, and anything XInput (Xbox pads). Other
+  gamepads are noticed but don't rumble. A Bluetooth pad only appears once it's awake.
+- **Hits feel different by type** when the game sends shield and hull values (5.0+):
+  ballistic hits are sharp, energy on shields is mushy, and energy on bare hull is in
+  between. The sticks follow the same rule.
+- **Only the controller last used plays effects.** Press a button or move a stick on the
+  gamepad and the force feedback sticks stop kicking; use a stick and the gamepad goes
+  quiet. The sticks stay at a steady strength meanwhile, so the game's centring still holds
+  them (anything the game itself plays on a stick still plays). Turn this off with
+  **Effects only on the controller last used**, or `haptics_last_used_only`.
+- **Fire button:** `gamepad_fire_buttons` (default `[8]`, ZR / RT) drives the firing shake on
+  4.10.x and missile launches.
+- **Not recognised?** Add its ID, as `"VID:PID"`, to `gamepad_switch_include`. `python gamepad.py`
+  lists gamepads and `python gamepad.py --test` plays each effect on them.
+- Steam Input can also drive the pad. Close Steam or turn Steam Input off for it if the
+  rumble cuts out.
+
+### Showing the pad to games as an Xbox controller
+
+Star Citizen ignores some Bluetooth pads, such as licensed and clone Switch pads that report
+no USB IDs. Tick **Show my Switch-style gamepad to games as an Xbox controller** and the
+program mirrors the pad as a virtual Xbox 360 controller, which games see as a normal
+gamepad. The game's own rumble reaches the pad too.
+
+- It needs the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases). Without it the
+  option just says so.
+- Buttons map by position (the bottom button is A). Set `virtual_pad_match_letters` to match
+  the letters printed on the pad instead.
+- Start this program before the game. Don't use it together with another tool that does the
+  same (BetterJoy, Steam Input), or the game sees two pads.
+
 ## External haptics (SimHub, Arduino, bass shakers)
 
 Every effect publishes a live 0–1 level, and SC FFB FX can stream them at 60 Hz to other
@@ -209,6 +246,7 @@ hardware. It works with or without force feedback sticks connected.
 | `gunfire` | Firing (held while firing; per-shot pulses on 5.0+) |
 | `missile` | Missile launch kick, tapering over ~1 s |
 | `hit`, `hit_energy`, `hit_ballistic` | Hit jerks (energy/ballistic split on 5.0+) |
+| `hit_sharpness` | The last hit's feel: 0 = mushy (energy on shields) to 1 = sharp (ballistic) |
 | `hits_sustained` | Constant hits |
 | `crash` | Crash / explosion |
 | `stick_shaker` | The game's stick shaker (5.0+) |
@@ -309,6 +347,7 @@ python -m nuitka --onefile --windows-console-mode=disable --enable-plugin=tk-int
   --include-module=pystray._win32 --include-package=grpc --include-module=gforce_ffb ^
   --include-module=sc_schema --include-module=ffb_effects --include-module=ffb_hid ^
   --include-module=sc_telemetry --include-module=haptics_out --include-module=serial ^
+  --include-module=gamepad --include-module=virtual_pad --include-module=pilot_input ^
   --include-data-files=assets/made_by_the_community.png=assets/made_by_the_community.png ^
   --include-data-files=assets/sc_ffb_fx.ico=assets/sc_ffb_fx.ico --windows-icon-from-ico=assets/sc_ffb_fx.ico ^
   --include-data-files=assets/app_window.ico=assets/app_window.ico ^

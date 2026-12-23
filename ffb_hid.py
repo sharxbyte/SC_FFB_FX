@@ -135,6 +135,11 @@ hid.HidP_SetUsageValue.argtypes = [ctypes.c_int, wt.USHORT, wt.USHORT, wt.USHORT
 def _hid_interface_paths() -> list[str]:
     guid = GUID()
     hid.HidD_GetHidGuid(ctypes.byref(guid))
+    return interface_paths(guid)
+
+
+def interface_paths(guid: GUID) -> list[str]:
+    """Device paths of every present interface of one class."""
     info = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid), None, None,
                                          DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
     paths = []
